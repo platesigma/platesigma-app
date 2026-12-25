@@ -1,0 +1,1015 @@
+{
+  "settings": {
+    "banquet_q_factor_pct": 2.0,
+    "condiment_pack_cost": 0.22,
+    "togo_paper_cost": 0.7,
+    "default_buffet_buffer_pct": 3.0,
+    "property_name": "DoubleTree Tulsa (Flagship)",
+    "corporate_budget_fc_pct": 28.0,
+    "chef_goal_fc_pct": 25.0,
+    "room_service_cost": 1.18,
+    "dual_protein_split_pct": 80.0,
+    "triple_protein_split_pct": 60.0,
+    "price_spike_alert_pct": 5.0,
+    "monthly_food_revenue_forecast": 85000.0,
+    "mtd_actual_cogs": 0.0,
+    "mtd_actual_food_revenue": 0.0,
+    "billing_rates": {
+      "staff_gratuity_pct": 12.88,
+      "house_admin_pct": 11.22,
+      "event_house_pct": 5.0,
+      "sales_tax_pct": 8.517,
+      "liquor_extra_tax_pct": 13.5,
+      "cash_bar_card_tip_pct": 18.0
+    },
+    "ready_before_serve_mins": 30,
+    "bev_drinks_hr1": 2.0,
+    "bev_drinks_addl_hr": 1.0,
+    "bar_poured_yield_pct": 95.0,
+    "cash_bar_card_tip_pct": 18.0,
+    "taxonomy_schema_version": 8,
+    "property_outlets": [
+      "Banquets",
+      "Restaurant",
+      "Coffee Shop",
+      "IRD"
+    ],
+    "birchstreet_gl_map": {
+      "Food COGS (All Culinary)": {
+        "gl_code": "7100-01",
+        "account_type": "COGS - Food"
+      },
+      "Beverage \u2014 Liquor COGS": {
+        "gl_code": "7110-01",
+        "account_type": "COGS - Beverage"
+      },
+      "Beverage \u2014 Wine COGS": {
+        "gl_code": "7110-02",
+        "account_type": "COGS - Beverage"
+      },
+      "Beverage \u2014 Beer COGS": {
+        "gl_code": "7110-03",
+        "account_type": "COGS - Beverage"
+      },
+      "Beverage \u2014 Bar Mixers": {
+        "gl_code": "7110-04",
+        "account_type": "COGS - Beverage"
+      },
+      "Paper, To-Go Boxes & Disposables": {
+        "gl_code": "7320-01",
+        "account_type": "OpEx - Paper & Packaging"
+      },
+      "Napkins & Banquet Paper": {
+        "gl_code": "7320-02",
+        "account_type": "OpEx - Banquet Paper"
+      },
+      "Banquet Fuel & Sterno": {
+        "gl_code": "7325-01",
+        "account_type": "OpEx - Banquet Fuel"
+      },
+      "Foil, Film Wrap & Liners": {
+        "gl_code": "7320-03",
+        "account_type": "OpEx - Kitchen Wrap/Bags"
+      },
+      "Gloves, Uniforms & Safety": {
+        "gl_code": "7330-01",
+        "account_type": "OpEx - Kitchen Safety"
+      },
+      "Sanitation & Dish Chemicals": {
+        "gl_code": "7315-01",
+        "account_type": "OpEx - Cleaning/Chem"
+      },
+      "Smallwares & Equipment": {
+        "gl_code": "7340-01",
+        "account_type": "OpEx - China/Glass/Smallwares"
+      }
+    },
+    "fryer_oil_cost_per_portion": 0.07,
+    "toggle_fryer_oil": true,
+    "toggle_condiment_pack": false,
+    "toggle_togo_supplies": false,
+    "toggle_ird_standard": false,
+    "birchstreet_gl_table": [
+      {
+        "gl_id": "dt_200_comp_fb",
+        "gl_dept_code": "200",
+        "gl_dept_name": "200 \u2014 Rooms",
+        "gl_name": "Complimentary Food and Beverage R",
+        "gl_code": "20006055000.000",
+        "account_type": "COGS - Rooms Comp F&B",
+        "system_anchor": "",
+        "match_keywords": "doubletree signature, christie cookie, welcome cookie",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_250_comp_gifts",
+        "gl_dept_code": "250",
+        "gl_dept_name": "250 \u2014 Food 1",
+        "gl_name": "Complimentary Services and Gifts F",
+        "gl_code": "25006042300.000",
+        "account_type": "OpEx - Custom Operating Supply",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_250_music",
+        "gl_dept_code": "250",
+        "gl_dept_name": "250 \u2014 Food 1",
+        "gl_name": "Music and Entertainment F",
+        "gl_code": "25006310000.000",
+        "account_type": "OpEx - Licenses/Music/Contract",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_250_pr_ben",
+        "gl_dept_code": "250",
+        "gl_dept_name": "250 \u2014 Food 1",
+        "gl_name": "PR Other Benefits F",
+        "gl_code": "25005915000.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_250_pr_hlth",
+        "gl_dept_code": "250",
+        "gl_dept_name": "250 \u2014 Food 1",
+        "gl_name": "PR Health Insurance F",
+        "gl_code": "25005917000.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_250_pr_wc",
+        "gl_dept_code": "250",
+        "gl_dept_name": "250 \u2014 Food 1",
+        "gl_name": "PR Workers' Compensation F",
+        "gl_code": "25005918000.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_250_cl_am",
+        "gl_dept_code": "250",
+        "gl_dept_name": "250 \u2014 Food 1",
+        "gl_name": "CL AM Buffet Runner F",
+        "gl_code": "25035221200.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_250_cl_noon",
+        "gl_dept_code": "250",
+        "gl_dept_name": "250 \u2014 Food 1",
+        "gl_name": "CL Noon Server F",
+        "gl_code": "25035231600.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_350_ops",
+        "gl_dept_code": "350",
+        "gl_dept_name": "350 \u2014 Beverage 1",
+        "gl_name": "Operating Supplies/Small Equipment B",
+        "gl_code": "35006255000.000",
+        "account_type": "OpEx - China/Glass/Smallwares",
+        "system_anchor": "",
+        "match_keywords": "bar mat, jigger, shaker, pour spout, cocktail pick",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_350_comp",
+        "gl_dept_code": "350",
+        "gl_dept_name": "350 \u2014 Beverage 1",
+        "gl_name": "Complimentary Services and Gifts B",
+        "gl_code": "35006042300.000",
+        "account_type": "OpEx - Custom Operating Supply",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_350_pr_wc",
+        "gl_dept_code": "350",
+        "gl_dept_name": "350 \u2014 Beverage 1",
+        "gl_name": "PR Workers' Compensation B",
+        "gl_code": "35005918000.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "bev_liquor",
+        "gl_dept_code": "360",
+        "gl_dept_name": "360 \u2014 Beverage 11",
+        "gl_name": "Cost of Liquor B11",
+        "gl_code": "36006077500.000",
+        "account_type": "COGS - Beverage",
+        "system_anchor": "Beverage \u2014 Liquor COGS",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "bev_wine",
+        "gl_dept_code": "360",
+        "gl_dept_name": "360 \u2014 Beverage 11",
+        "gl_name": "Cost of Wine B11",
+        "gl_code": "36006106000.000",
+        "account_type": "COGS - Beverage",
+        "system_anchor": "Beverage \u2014 Wine COGS",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "bev_beer",
+        "gl_dept_code": "360",
+        "gl_dept_name": "360 \u2014 Beverage 11",
+        "gl_name": "Cost of Beer B11",
+        "gl_code": "36006068000.000",
+        "account_type": "COGS - Beverage",
+        "system_anchor": "Beverage \u2014 Beer COGS",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "bev_mixers",
+        "gl_dept_code": "360",
+        "gl_dept_name": "360 \u2014 Beverage 11",
+        "gl_name": "Cost of Non-Alcoholic B11",
+        "gl_code": "36006093500.000",
+        "account_type": "COGS - Beverage",
+        "system_anchor": "Beverage \u2014 Bar Mixers",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_360_lic",
+        "gl_dept_code": "360",
+        "gl_dept_name": "360 \u2014 Beverage 11",
+        "gl_name": "Licenses and Permits B11",
+        "gl_code": "36006215000.000",
+        "account_type": "OpEx - Licenses/Music/Contract",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_360_contract",
+        "gl_dept_code": "360",
+        "gl_dept_name": "360 \u2014 Beverage 11",
+        "gl_name": "Contract Services B11",
+        "gl_code": "36006322500.000",
+        "account_type": "OpEx - Licenses/Music/Contract",
+        "system_anchor": "",
+        "match_keywords": "draft line cleaning",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_650_food_rs",
+        "gl_dept_code": "650",
+        "gl_dept_name": "650 \u2014 Retail",
+        "gl_name": "Cost of Food RS",
+        "gl_code": "65006072500.000",
+        "account_type": "COGS - Retail / Sundry",
+        "system_anchor": "",
+        "match_keywords": "retail snack, candy bar, grab-and-go",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_650_liq_rs",
+        "gl_dept_code": "650",
+        "gl_dept_name": "650 \u2014 Retail",
+        "gl_name": "Cost of Liquor RS",
+        "gl_code": "65006077500.000",
+        "account_type": "COGS - Retail / Sundry",
+        "system_anchor": "",
+        "match_keywords": "retail mini bottle, retail rtd",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_650_sundry_rs",
+        "gl_dept_code": "650",
+        "gl_dept_name": "650 \u2014 Retail",
+        "gl_name": "Cost of Sundry RS",
+        "gl_code": "65006097500.000",
+        "account_type": "COGS - Retail / Sundry",
+        "system_anchor": "",
+        "match_keywords": "sundry, travel size, OTC medicine",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "food_cogs",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Cost of Food F11",
+        "gl_code": "26006072500.000",
+        "account_type": "COGS - Food",
+        "system_anchor": "Food COGS (All Culinary)",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_emp_meals",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Cost of Employee Meals F11",
+        "gl_code": "26006068500.000",
+        "account_type": "COGS - Employee Meals",
+        "system_anchor": "",
+        "match_keywords": "employee meal, staff meal",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "nf_paper",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Paper and Plastics F11",
+        "gl_code": "26006267500.000",
+        "account_type": "OpEx - Paper & Packaging",
+        "system_anchor": "Paper, To-Go Boxes & Disposables",
+        "match_keywords": "clamshell, to-go, cup, lid, straw, cutlery, napkin, tray liner, doily, foil, film, wrap, pan liner",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "nf_linen",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Linen F11",
+        "gl_code": "26006225000.000",
+        "account_type": "OpEx - Banquet Paper",
+        "system_anchor": "Banquet Linen Rental",
+        "match_keywords": "linen rental, rented napkin, tablecloth rental",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "nf_fuel",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Kitchen Fuel F11",
+        "gl_code": "26006198000.000",
+        "account_type": "OpEx - Banquet Fuel",
+        "system_anchor": "Banquet Fuel & Sterno",
+        "match_keywords": "sterno, chafing fuel, wick, butane",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "nf_chem",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Dishwashing Supplies F11",
+        "gl_code": "26006123000.000",
+        "account_type": "OpEx - Cleaning/Chem",
+        "system_anchor": "Sanitation & Dish Chemicals",
+        "match_keywords": "dishwashing, rinse aid, dish machine, presoak",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_clean",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Cleaning Supplies F11",
+        "gl_code": "26006040000.000",
+        "account_type": "OpEx - Cleaning/Chem",
+        "system_anchor": "",
+        "match_keywords": "sanitizer, quat, bleach, degreaser, floor cleaner, mop",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "nf_smallwares",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Operating Supplies/Small Equipment F11",
+        "gl_code": "26006255000.000",
+        "account_type": "OpEx - China/Glass/Smallwares",
+        "system_anchor": "Smallwares & Equipment",
+        "match_keywords": "hotel pan, cambro, cutting board, thermometer, glove, nitrile, hairnet",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_utensils",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Utensils F11",
+        "gl_code": "26006065000.000",
+        "account_type": "OpEx - China/Glass/Smallwares",
+        "system_anchor": "",
+        "match_keywords": "tong, ladle, spatula, whisk, serving spoon",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_china",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "China F11",
+        "gl_code": "26006035000.000",
+        "account_type": "OpEx - China/Glass/Smallwares",
+        "system_anchor": "",
+        "match_keywords": "china plate, porcelain, platter, china bowl, bowl, plate, saucer,",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_flatware",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Flatware F11",
+        "gl_code": "26006153300.000",
+        "account_type": "OpEx - China/Glass/Smallwares",
+        "system_anchor": "",
+        "match_keywords": "dinner fork, steak knife, teaspoon, flatware",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_glassware",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Glassware F11",
+        "gl_code": "26006171000.000",
+        "account_type": "OpEx - China/Glass/Smallwares",
+        "system_anchor": "",
+        "match_keywords": "goblet, wine glass, rocks glass, champagne flute",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "nf_gloves",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Uniform Costs F11",
+        "gl_code": "26006357500.000",
+        "account_type": "OpEx - Kitchen Safety",
+        "system_anchor": "Gloves, Uniforms & Safety",
+        "match_keywords": "chef coat, apron, uniform, kitchen pant",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_decor",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Decorations F11",
+        "gl_code": "26006120000.000",
+        "account_type": "OpEx - Custom Operating Supply",
+        "system_anchor": "",
+        "match_keywords": "centerpiece, floral, buffet decor",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_lic",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Licenses and Permits F11",
+        "gl_code": "26006215000.000",
+        "account_type": "OpEx - Licenses/Music/Contract",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_music",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Music and Entertainment F11",
+        "gl_code": "26006310000.000",
+        "account_type": "OpEx - Licenses/Music/Contract",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_contract",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "Contract Services F11",
+        "gl_code": "26006322500.000",
+        "account_type": "OpEx - Licenses/Music/Contract",
+        "system_anchor": "",
+        "match_keywords": "hood cleaning, grease trap, knife service, cintas",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_pr_ben",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "PR Other Benefits F11",
+        "gl_code": "26005915000.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_pr_wc",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "PR Workers' Compensation F11",
+        "gl_code": "26005918000.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      },
+      {
+        "gl_id": "dt_260_cl_cook",
+        "gl_dept_code": "260",
+        "gl_dept_name": "260 \u2014 Food 11",
+        "gl_name": "CL Line Cook F11",
+        "gl_code": "26035220700.000",
+        "account_type": "Payroll & Contract Labor (Ref)",
+        "system_anchor": "",
+        "match_keywords": "",
+        "assigned_outlet": ""
+      }
+    ],
+    "q_factor_config": {
+      "fryer_oil_sku": "",
+      "fryer_uptake_pct": 12.0,
+      "fryer_oil_oz_per_portion": 0.72,
+      "fryer_batch_uptake_pct": 12.0,
+      "condiment_bundle": [],
+      "togo_bundle": [],
+      "ird_bundle": [],
+      "sterno_sku": "",
+      "cans_per_chafer": 2,
+      "linen_napkin_rental_cost": 0.0,
+      "linen_tablecloth_rental_cost": 0.0,
+      "linen_gl_code": "7320-04"
+    },
+    "show_setup_wizard": false,
+    "wizard_active_step": 3,
+    "wizard_gl_confirmed": true,
+    "wizard_completed": false,
+    "ui_theme_mode": "dark_obsidian_copper",
+    "license_tier": "pilot_full_throttle",
+    "purveyor_tax_matrix": {
+      "US Foods": {
+        "food_tax_pct": 4.017,
+        "non_food_tax_pct": 8.517
+      },
+      "Sysco": {
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517
+      },
+      "GoFresh": {
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517
+      },
+      "Tulsa Beef": {
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517
+      },
+      "Southern Glazer's": {
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517
+      },
+      "RNDC (Republic National)": {
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517
+      },
+      "LDF / Local Beer": {
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517
+      }
+    },
+    "pilot_roi_ledger": {
+      "starting_actual_fc_pct": 36.2,
+      "day1_theoretical_14d_fc_pct": 25.0,
+      "ending_pilot_fc_pct": 0.0,
+      "pre_pilot_bar_pour_pct": 22.5,
+      "pre_pilot_weekly_chef_admin_hrs": 7.0,
+      "salaried_chef_hourly_equiv": 40.87,
+      "counters": {
+        "price_spikes_caught_dollars": 0.0,
+        "packet_case_consolidation_saved_dollars": 0.0,
+        "ose_quarantined_dollars": 0.0,
+        "inclusive_phantom_rev_stripped_dollars": 0.0,
+        "comp_meals_captured_count": 0,
+        "chef_hours_reclaimed": 0.0,
+        "packets_processed_count": 0,
+        "invoices_committed_count": 0
+      },
+      "events_log": []
+    },
+    "v88_jasper_seeded": true,
+    "v885_whole_psmo_migrated": true,
+    "custom_kpi_decks": {
+      "order_guide_single": [
+        "culinary_fc_pct",
+        "bar_pour_pct",
+        "chafer_linen_ose",
+        "direct_cost_margin",
+        "birchstreet_po_total"
+      ],
+      "exec_cmd": [
+        "mtd_fc_pct",
+        "ose_quarantined",
+        "horizon_covers",
+        "horizon_food_rev"
+      ],
+      "order_guide": [
+        "verified_fc_pct",
+        "bar_pour_pct",
+        "menu_coverage",
+        "chafer_linen_ose",
+        "net_fb_contribution"
+      ],
+      "exec_cmd_row2": [
+        "pantry_sku_readiness",
+        "sigmatree_active_specs",
+        "beo_mapping_readiness",
+        "gpo_contract_pct"
+      ]
+    },
+    "po_prefix_pattern": "",
+    "drained_can_yield_pct": 70.0,
+    "gl_departments": [
+      {
+        "dept_code": "200",
+        "dept_name": "Rooms"
+      },
+      {
+        "dept_code": "250",
+        "dept_name": "Food 1"
+      },
+      {
+        "dept_code": "260",
+        "dept_name": "Food 11"
+      },
+      {
+        "dept_code": "350",
+        "dept_name": "Beverage 1"
+      },
+      {
+        "dept_code": "360",
+        "dept_name": "Beverage 11"
+      },
+      {
+        "dept_code": "650",
+        "dept_name": "Retail"
+      }
+    ],
+    "v940_dt_downtown_gls_loaded": true,
+    "default_portions_per_hotel_pan": 24,
+    "governance_active_role": "\ud83d\udc51 Founder / Master Support (Delta Analytics \u2014 All Tiers & Edits Unlocked)",
+    "delphi_sales_food_rev_target": 0.0,
+    "governance_session_locked": false,
+    "mtd_beo_listed_revenue": 0.0,
+    "governance_pin_hashes": {
+      "chef": "6d73d7fe9445ccf3a44e859eaa9fb9ede77c6bd412ca62e2fd673502cb214487",
+      "dof": "883aa16b296041222f55380d6c2cfba855d3d831b6e1a901fa2c648a582e5994",
+      "corporate": "de2d26ff3c68b7e60bfb83ce7089361dc7fcb01108a607fde73a1e91febceb3f",
+      "founder": "340b3f53605fe549fbf9897c937b1bc09d316146567d2eaf62ef096545bf1852"
+    },
+    "gop_cushion_pts": 3.0,
+    "selected_pos_system": "Agilysys InfoGenesis POS",
+    "beo_combo_aliases": {},
+    "purveyor_directory": {
+      "US Foods": {
+        "vendor_type": "Broadline GPO (Avendra)",
+        "food_tax_pct": 4.017,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Mon / Wed / Fri",
+        "cutoff_time": "3:00 PM Prior Day",
+        "min_order_dollars": 650.0,
+        "default_gpo_status": "\u2705 Avendra / GPO Contract",
+        "rep_contact": "Broadline Account Desk",
+        "is_archived": false
+      },
+      "Sysco": {
+        "vendor_type": "Broadline GPO",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Tue / Fri",
+        "cutoff_time": "4:00 PM Prior Day",
+        "min_order_dollars": 600.0,
+        "default_gpo_status": "\u2705 Avendra / GPO Contract",
+        "rep_contact": "Sysco Hospitality Rep",
+        "is_archived": false
+      },
+      "GoFresh": {
+        "vendor_type": "Regional Produce (.pdf)",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Mon\u2013Sat Daily",
+        "cutoff_time": "8:00 PM Night Before",
+        "min_order_dollars": 175.0,
+        "default_gpo_status": "\ud83e\udd6c Local / Specialty Exempt",
+        "rep_contact": "GoFresh Produce Desk",
+        "is_archived": false
+      },
+      "Tulsa Beef": {
+        "vendor_type": "Local Butcher (Paper Ticket)",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Tue / Thu",
+        "cutoff_time": "2:00 PM Prior Day",
+        "min_order_dollars": 250.0,
+        "default_gpo_status": "\ud83e\udd69 Local / Specialty Exempt",
+        "rep_contact": "Tulsa Beef Cut Shop",
+        "is_archived": false
+      },
+      "Southern Glazer's": {
+        "vendor_type": "Spirits & Wine Distributor",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Wed",
+        "cutoff_time": "Tue 12:00 PM",
+        "min_order_dollars": 300.0,
+        "default_gpo_status": "\ud83c\udf78 Beverage Distributor",
+        "rep_contact": "SGWS On-Premise Rep",
+        "is_archived": false
+      },
+      "RNDC (Republic National)": {
+        "vendor_type": "Wine & Spirits Distributor",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Thu",
+        "cutoff_time": "Wed 12:00 PM",
+        "min_order_dollars": 300.0,
+        "default_gpo_status": "\ud83c\udf78 Beverage Distributor",
+        "rep_contact": "RNDC Hospitality Desk",
+        "is_archived": false
+      },
+      "LDF / Local Beer": {
+        "vendor_type": "Draft & Packaged Beer",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Thu",
+        "cutoff_time": "Wed 2:00 PM",
+        "min_order_dollars": 200.0,
+        "default_gpo_status": "\ud83c\udf7a Beer Distributor",
+        "rep_contact": "Draft Line / Sales Rep",
+        "is_archived": false
+      },
+      "Sam's Club / Retail (Expense Run)": {
+        "vendor_type": "P-Card / Retail Expense Run",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Same-Day Pickup",
+        "cutoff_time": "On-Demand",
+        "min_order_dollars": 0.0,
+        "default_gpo_status": "\ud83d\udcb3 Expense Run / Retail",
+        "rep_contact": "Chef P-Card Receipt",
+        "is_archived": false
+      },
+      "Coke": {
+        "vendor_type": "Broadline Soda",
+        "food_tax_pct": 0.0,
+        "non_food_tax_pct": 8.517,
+        "delivery_days": "Tue / Fri",
+        "cutoff_time": "3:00 PM",
+        "min_order_dollars": 150.0,
+        "default_gpo_status": "\ud83e\udd6c Local / Specialty Exempt",
+        "rep_contact": "",
+        "is_archived": false
+      }
+    },
+    "outlet_targets_config": {
+      "Banquets": {
+        "gl_dept_code": "260",
+        "chef_goal_pct": 25.0,
+        "budget_fc_pct": 28.0
+      },
+      "Restaurant": {
+        "gl_dept_code": "260",
+        "chef_goal_pct": 28.0,
+        "budget_fc_pct": 28.0
+      },
+      "Coffee Shop": {
+        "gl_dept_code": "650",
+        "chef_goal_pct": 50.0,
+        "budget_fc_pct": 50.0
+      },
+      "IRD": {
+        "gl_dept_code": "260",
+        "chef_goal_pct": 28.0,
+        "budget_fc_pct": 28.0
+      }
+    },
+    "bc_staples_config": {
+      "coffee_kit": {
+        "enabled": true,
+        "label": "Coffee, Decaf, Hot Tea & Creamer Service Kit",
+        "vendor": "US Foods",
+        "sku": "BC-STAPLE-COFF",
+        "gl_code": "7100-01",
+        "gl_bucket": "COGS - Food",
+        "pack_size_str": "1/KIT (50 Cups + Creamer/Sugar)",
+        "case_price": 42.5,
+        "covers_per_case": 50.0,
+        "icon": "\u2615",
+        "trigger_rule": "Coffee / Tea Servings",
+        "yield_per_case": 50.0
+      },
+      "all_day_sodas": {
+        "enabled": true,
+        "label": "All-Day Break Canned Sodas & Bottled Waters",
+        "vendor": "US Foods",
+        "sku": "BC-STAPLE-SODA",
+        "gl_code": "7100-01",
+        "gl_bucket": "COGS - Food",
+        "pack_size_str": "24/12 OZ CAN-BTL",
+        "case_price": 18.9,
+        "drinks_per_all_day_guest": 2.0,
+        "units_per_case": 24.0,
+        "icon": "\ud83e\udd64",
+        "trigger_rule": "All-Day Break Drinks",
+        "yield_per_case": 24.0
+      },
+      "bread_butter": {
+        "enabled": true,
+        "label": "Banquet Dinner Rolls & Whipped Butter Par",
+        "vendor": "US Foods",
+        "sku": "BC-STAPLE-BREAD",
+        "gl_code": "7100-01",
+        "gl_bucket": "COGS - Food",
+        "pack_size_str": "120/EA ROLL+BTR",
+        "case_price": 36.0,
+        "covers_per_case": 80.0,
+        "icon": "\ud83e\udd56",
+        "trigger_rule": "Plated & Buffet Covers",
+        "yield_per_case": 120.0
+      },
+      "bar_garnish": {
+        "enabled": true,
+        "label": "Bar Citrus Garnish & Cocktail Bev-Nap Kit",
+        "vendor": "GoFresh",
+        "sku": "BC-STAPLE-CITRUS",
+        "gl_code": "7110-04",
+        "gl_bucket": "COGS - Beverage",
+        "pack_size_str": "1/BAR-KIT (Lemons/Limes/Naps)",
+        "case_price": 29.5,
+        "bar_covers_per_case": 100.0,
+        "icon": "\ud83c\udf4b",
+        "trigger_rule": "Hosted / Cash Bar Covers",
+        "yield_per_case": 100.0
+      },
+      "line_disposables": {
+        "enabled": true,
+        "label": "Kitchen Hotel-Pan Foil, Film, Parchment & Gloves",
+        "vendor": "US Foods",
+        "sku": "BC-STAPLE-WRAP",
+        "gl_code": "7320-03",
+        "gl_bucket": "OpEx - Kitchen Wrap/Bags",
+        "pack_size_str": "1/LINE-BUNDLE",
+        "case_price": 34.0,
+        "covers_per_case": 250.0,
+        "icon": "\ud83e\udde4",
+        "trigger_rule": "All Banquet Covers",
+        "yield_per_case": 250.0
+      },
+      "boxed_lunch_kit": {
+        "enabled": true,
+        "label": "Boxed-Lunch Kraft Handle Box & Cutlery/Napkin Kit",
+        "vendor": "US Foods",
+        "sku": "BC-STAPLE-BOXLUNCH",
+        "gl_code": "7320-01",
+        "gl_bucket": "OpEx - Paper & Packaging",
+        "pack_size_str": "50/EA KRAFT-KIT",
+        "case_price": 38.5,
+        "boxes_per_case": 50.0,
+        "icon": "\ud83e\udd61",
+        "trigger_rule": "Boxed-Lunch Covers",
+        "yield_per_case": 50.0
+      },
+      "sterno_fuel": {
+        "enabled": true,
+        "label": "Banquet Chafing Fuel (Sterno 2-Hr Wick Cans)",
+        "vendor": "US Foods",
+        "sku": "USF-NF-901",
+        "gl_code": "26006198000.000",
+        "gl_bucket": "OpEx - Banquet Fuel",
+        "pack_size_str": "24/1 EA CANS",
+        "case_price": 42.0,
+        "cans_per_case": 24.0,
+        "icon": "\ud83d\udd25",
+        "trigger_rule": "Buffet Chafers (Fireline)",
+        "yield_per_case": 24.0
+      }
+    },
+    "v980_founder_and_peach_glaze_seeded": true,
+    "corp_spec_company_name": "Atrium / Flagship Hospitality Standards",
+    "beo_chafing_overrides": {},
+    "bc_custom_trigger_rules": {},
+    "sigmatree_recipe_books": [
+      {
+        "id": "banquets",
+        "name": "Banquets",
+        "icon": "\ud83c\udf7d\ufe0f",
+        "book_type": "Outlet Book"
+      },
+      {
+        "id": "restaurant",
+        "name": "Restaurant",
+        "icon": "\ud83d\udd25",
+        "book_type": "Outlet Book"
+      },
+      {
+        "id": "coffee_shop",
+        "name": "Coffee Shop",
+        "icon": "\u2615",
+        "book_type": "Outlet Book"
+      },
+      {
+        "id": "ird",
+        "name": "IRD",
+        "icon": "\ud83c\udfe8",
+        "book_type": "Outlet Book"
+      }
+    ],
+    "recently_seen_unmapped_phrases": [],
+    "pipeline_user_cleared": true,
+    "fireline_throughput_config": {
+      "salad_plates_per_hr": 250,
+      "dessert_plates_per_hr": 150,
+      "hot_plates_per_hr": 300,
+      "hot_plating_lines": 1.0,
+      "cold_finish_before_hrs": 2.0,
+      "cold_crew_mode": "Same Crew (Sequential)",
+      "desserts_first": true
+    },
+    "clean_slate_pilot_locked": true,
+    "wizard_auto_hidden_once": true
+  },
+  "ingredients": [],
+  "sub_recipes": [],
+  "plated_recipes": [],
+  "price_history": [],
+  "beo_pipeline": [],
+  "sync_logs": [],
+  "credit_memo_ledger": [],
+  "beo_packet_snapshots": [],
+  "committed_invoice_registry": [],
+  "fireline_checkoffs": {},
+  "banquet_waste_logs": [],
+  "governance_audit_trail": [],
+  "enterprise_portfolio_hotels": [
+    {
+      "hotel_name": "DoubleTree Tulsa (Flagship)",
+      "city": "Tulsa, OK",
+      "rooms": 417,
+      "actual_fc_pct": 26.4,
+      "theo_fc_pct": 24.9,
+      "bar_pour_pct": 18.2,
+      "gpo_compliance_pct": 98.4,
+      "ose_quarantine_pct": 100.0,
+      "buffet_cya_recovery_pct": 93.4,
+      "price_mult": 1.0,
+      "on_vpo_watchlist": true
+    },
+    {
+      "hotel_name": "Sister Property \u2014 OKC Bricktown Full-Service",
+      "city": "Oklahoma City, OK",
+      "rooms": 310,
+      "actual_fc_pct": 28.9,
+      "theo_fc_pct": 26.3,
+      "bar_pour_pct": 19.6,
+      "gpo_compliance_pct": 85.2,
+      "ose_quarantine_pct": 93.0,
+      "buffet_cya_recovery_pct": 66.5,
+      "price_mult": 0.96,
+      "on_vpo_watchlist": false
+    },
+    {
+      "hotel_name": "Sister Property \u2014 Dallas Market Center Atrium",
+      "city": "Dallas, TX",
+      "rooms": 480,
+      "actual_fc_pct": 32.7,
+      "theo_fc_pct": 27.1,
+      "bar_pour_pct": 23.2,
+      "gpo_compliance_pct": 75.4,
+      "ose_quarantine_pct": 81.0,
+      "buffet_cya_recovery_pct": 44.0,
+      "price_mult": 0.942,
+      "on_vpo_watchlist": true
+    },
+    {
+      "hotel_name": "Sister Property \u2014 Northwest Arkansas Convention",
+      "city": "Rogers, AR",
+      "rooms": 285,
+      "actual_fc_pct": 27.6,
+      "theo_fc_pct": 25.7,
+      "bar_pour_pct": 19.1,
+      "gpo_compliance_pct": 88.9,
+      "ose_quarantine_pct": 97.0,
+      "buffet_cya_recovery_pct": 70.2,
+      "price_mult": 0.985,
+      "on_vpo_watchlist": false
+    }
+  ],
+  "beo_memory_vault": {},
+  "chef_expense_runs": [],
+  "pos_pmix_sales": {},
+  "delivery_fee_ledger": [],
+  "daily_fb_sales_splits": []
+}

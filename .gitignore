@@ -1,0 +1,17 @@
+# Local SQLite databases & journals (live DB persists on Railway /data volume)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Secrets & environment variables (NEVER commit API keys!)
+.streamlit/secrets.toml
+.env
+.env.*
+
+# Runtime inbox & Python caches
+birchstreet_inbox/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
