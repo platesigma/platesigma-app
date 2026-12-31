@@ -7095,5 +7095,140 @@ Poached Pear Spice Cake"""
         rollup = summarize_delivery_fees_by_purveyor(db_t)
         self.assertAlmostEqual(rollup[0]["Total Delivery Fees ($)"], 10.00, places=2)
 
+    def test_131_v103d_green_price_drop_badge_and_priority_sort_order(self):
+        """v1.0.3d: >=5% price decreases show `🟢 DROP -X.X%` badge and priority sort puts New SKUs above No Change."""
+        import pandas as pd
+        from db import init_db
+        from models import stage_batch_invoice_dataframe, commit_staged_batch_invoices
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        seed_df = pd.DataFrame([
+            {"Invoice #": "1001", "PO #": "PO664-5001", "SKU": "755330", "Item Description": "CHEESECAKE, PLN NY 10 IN", "Pack/Size": "4/16 CT", "Qty": 1.0, "Invoice Price": 50.00},
+            {"Invoice #": "1001", "PO #": "PO664-5001", "SKU": "877506", "Item Description": "BUTTER, SALTED SOLID AA", "Pack/Size": "36/1 LB", "Qty": 1.0, "Invoice Price": 100.00},
+            {"Invoice #": "1001", "PO #": "PO664-5001", "SKU": "8350258", "Item Description": "MILK, WHOLE PASTEURIZED", "Pack/Size": "4/1 GA", "Qty": 1.0, "Invoice Price": 28.00},
+        ])
+        s0 = stage_batch_invoice_dataframe(db_t, seed_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        commit_staged_batch_invoices(db_t, s0["staged_updates"], "US Foods", po_numbers=["PO664-5001"], invoice_numbers=["1001"])
+
+        next_df = pd.DataFrame([
+            {"Invoice #": "1002", "PO #": "PO664-5002", "SKU": "8350258", "Item Description": "MILK, WHOLE PASTEURIZED", "Pack/Size": "4/1 GA", "Qty": 1.0, "Invoice Price": 28.00},  # No Change
+            {"Invoice #": "1002", "PO #": "PO664-5002", "SKU": "2618478", "Item Description": "BASE, BEEF PASTE NO MSG", "Pack/Size": "6/1 LB", "Qty": 1.0, "Invoice Price": 35.52},  # New Vault SKU
+            {"Invoice #": "1002", "PO #": "PO664-5002", "SKU": "877506", "Item Description": "BUTTER, SALTED SOLID AA", "Pack/Size": "36/1 LB", "Qty": 1.0, "Invoice Price": 92.00},   # -8.0% DROP!
+            {"Invoice #": "1002", "PO #": "PO664-5002", "SKU": "755330", "Item Description": "CHEESECAKE, PLN NY 10 IN", "Pack/Size": "4/16 CT", "Qty": 1.0, "Invoice Price": 54.00},  # +8.0% SPIKE!
+        ])
+        s1 = stage_batch_invoice_dataframe(db_t, next_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        acts = [r["Action"] for r in s1["preview_rows"]]
+        self.assertTrue(acts[0].startswith("🚨 SPIKE +8.0%"))
+        self.assertTrue(acts[1].startswith("🟢 DROP -8.0%"))
+        self.assertEqual(acts[2], "🆕 New Vault SKU")
+        self.assertEqual(acts[3], "✅ No Change")
+
+
+    def test_132_v103d_live_nonfood_box_icon_opex_dept_sync_and_ss_polish_boh_gl_defaults(self):
+        """v1.0.3d: SS Polish / Wash N Walk route to Cleaning Supplies F11, BOH foil/film/towels to Operating Supplies, and inline OpEx override flips icon to 📦 & syncs 8.517% tax permanently."""
+        import pandas as pd
+        from db import init_db
+        from models import (
+            NON_FOOD_DEPARTMENT,
+            apply_doubletree_downtown_gl_preset,
+            get_invoice_gl_account_options,
+            stage_batch_invoice_dataframe,
+            apply_invoice_gl_overrides_to_stage_bundle,
+            commit_staged_batch_invoices,
+        )
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        apply_doubletree_downtown_gl_preset(db_t)
+
+        df_nf = pd.DataFrame([
+            {"Invoice #": "4456885", "PO #": "PO664-4205", "SKU": "4681376", "Item Description": "CONTAINER, BGAS 9X6 3\" H CLMSH", "Pack/Size": "200/1 EA", "Qty": 1.0, "Invoice Price": 45.00},
+            {"Invoice #": "4456885", "PO #": "PO664-4205", "SKU": "4693859", "Item Description": "FILM, CLING 18\"X2000' PLST RL", "Pack/Size": "1/1 EA", "Qty": 1.0, "Invoice Price": 30.00},
+            {"Invoice #": "4456885", "PO #": "PO664-4205", "SKU": "5328257", "Item Description": "FOIL, ALUM 18\"X500' HVY-DTY RL", "Pack/Size": "1/1 EA", "Qty": 1.0, "Invoice Price": 40.00},
+            {"Invoice #": "4456885", "PO #": "PO664-4205", "SKU": "6562979", "Item Description": "TOWEL, PAPR 10\"X800' N-PERF RL", "Pack/Size": "6/1 EA", "Qty": 1.0, "Invoice Price": 55.00},
+            {"Invoice #": "4456885", "PO #": "PO664-4205", "SKU": "5551234", "Item Description": "LINER, CAN 40X46 1.5MIL BLK", "Pack/Size": "100/1 EA", "Qty": 1.0, "Invoice Price": 38.00},
+            {"Invoice #": "4456885", "PO #": "PO664-4205", "SKU": "9872284", "Item Description": "CLEANER, FLR SNTZG WASH N WALK", "Pack/Size": "4/1 GA", "Qty": 1.0, "Invoice Price": 90.00},
+            {"Invoice #": "4456885", "PO #": "PO664-4205", "SKU": "7912652", "Item Description": "POLISH, S/S K41 AERSL CAN WHT", "Pack/Size": "6/15 OZ", "Qty": 1.0, "Invoice Price": 60.88},
+        ])
+        stg = stage_batch_invoice_dataframe(db_t, df_nf, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        by_sk = {u["sku"]: u for u in stg["staged_updates"]}
+        self.assertEqual(by_sk["4681376"]["gl_code"], "26006267500.000")  # Guest Clamshell -> Paper & Plastics F11
+        self.assertEqual(by_sk["4693859"]["gl_code"], "26006255000.000")  # BOH Film -> Operating Supplies F11
+        self.assertEqual(by_sk["5328257"]["gl_code"], "26006255000.000")  # BOH Foil -> Operating Supplies F11
+        self.assertEqual(by_sk["6562979"]["gl_code"], "26006255000.000")  # BOH Paper Towel -> Operating Supplies F11
+        self.assertEqual(by_sk["5551234"]["gl_code"], "26006255000.000")  # BOH Can Liner (inverted US Foods desc) -> Operating Supplies F11
+        self.assertEqual(by_sk["9872284"]["gl_code"], "26006040000.000")  # Wash N Walk -> Cleaning Supplies F11
+        self.assertEqual(by_sk["7912652"]["gl_code"], "26006040000.000")  # SS Polish -> Cleaning Supplies F11
+        self.assertEqual(by_sk["7912652"]["department"], NON_FOOD_DEPARTMENT)
+        self.assertAlmostEqual(stg["tax_summary"]["food_pretax_subtotal"], 0.00, places=2)
+
+        # Also verify live icon flip when an arbitrary food-tagged item is manually re-coded to Cleaning Supplies F11!
+        gl_opts, _ = get_invoice_gl_account_options(db_t)
+        gl_clean = next(o for o in gl_opts if "26006040000.000" in o)
+        misc_df = pd.DataFrame([
+            {"Invoice #": "4456899", "PO #": "PO664-4209", "SKU": "999888", "Item Description": "MYSTERY ITEM K41", "Pack/Size": "1/EA", "Qty": 1.0, "Invoice Price": 50.00},
+        ])
+        stg_m0 = stage_batch_invoice_dataframe(db_t, misc_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertEqual(stg_m0["preview_rows"][0]["Action"], "🆕 New Vault SKU")
+        stg_m1 = apply_invoice_gl_overrides_to_stage_bundle(db_t, stg_m0, {"999888": gl_clean})
+        self.assertEqual(stg_m1["preview_rows"][0]["Action"], "📦 New Non-Food / OS&E")
+        self.assertEqual(stg_m1["staged_updates"][0]["department"], NON_FOOD_DEPARTMENT)
+        self.assertAlmostEqual(stg_m1["tax_summary"]["food_pretax_subtotal"], 0.00, places=2)
+        self.assertAlmostEqual(stg_m1["tax_summary"]["non_food_pretax_subtotal"], 50.00, places=2)
+        commit_staged_batch_invoices(db_t, stg_m1["staged_updates"], "US Foods", po_numbers=["PO664-4209"], invoice_numbers=["4456899"])
+
+        # Future invoice with SKU 999888 remembers OpEx Cleaning Supplies AND applies 8.517% Non-Food tax!
+        misc_next = pd.DataFrame([
+            {"Invoice #": "4456999", "PO #": "PO664-4299", "SKU": "999888", "Item Description": "MYSTERY ITEM K41", "Pack/Size": "1/EA", "Qty": 1.0, "Invoice Price": 50.00},
+        ])
+        stg_m2 = stage_batch_invoice_dataframe(db_t, misc_next, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertEqual(stg_m2["staged_updates"][0]["department"], NON_FOOD_DEPARTMENT)
+        self.assertAlmostEqual(stg_m2["staged_updates"][0]["tax_rate_pct"], 8.517, places=3)
+        self.assertAlmostEqual(stg_m2["tax_summary"]["food_pretax_subtotal"], 0.00, places=2)
+
+
+    def test_133_v103d_gofresh_produce_default_taxonomy_and_auto_healer(self):
+        """v1.0.3d: GoFresh items (tomatoes, grapes, kale, bell peppers, fresh herbs) classify into Produce & Fresh and auto-heal existing Pantry SKUs."""
+        from models import (
+            classify_ingredient_taxonomy_v3,
+            resolve_birchstreet_gl_full,
+            DOUBLETREE_DOWNTOWN_GL_TABLE,
+            heal_v103d_pantry_taxonomy_and_opex_depts,
+            NON_FOOD_DEPARTMENT,
+        )
+
+        for nm in [
+            "TOMATO HEIRLOOM CHERRY 12CT",
+            "TOMATO 2 LAYER 5X6 20LB",
+            "GRAPE RED SEEDLESS 18-20LB",
+            "KALE BABY 2/1.5LB",
+            "HERB BASIL 1LB",
+            "HERB ROSEMARY 1LB",
+            "PEPPER RED BELL 5LB 5LB",
+            "PEPPER GOLD BELL 22-25LB",
+        ]:
+            dept, fam, _, _ = classify_ingredient_taxonomy_v3(nm, "GoFresh", "")
+            self.assertEqual(dept, "Produce & Fresh", f"Expected Produce & Fresh for {nm}, got {dept}")
+
+        # Polish Sausage must STILL classify as Pork Protein AND route to Cost of Food F11 (NOT Cleaning Supplies!)
+        d_ps, f_ps, _, _ = classify_ingredient_taxonomy_v3("SAUSAGE, POLISH KIELBASA SMOKED", "US Foods", "2/5 LB")
+        self.assertEqual(d_ps, "Center-of-Plate Proteins")
+        gl_ps = resolve_birchstreet_gl_full(
+            {"name": "SAUSAGE, POLISH KIELBASA SMOKED", "vendor": "US Foods", "department": d_ps, "canonical_family": f_ps},
+            DOUBLETREE_DOWNTOWN_GL_TABLE,
+        )
+        self.assertEqual(gl_ps["gl_code"], "26006072500.000")
+
+        # Auto-healer upgrades old GoFresh Dry Goods SKUs and OpEx-coded SKUs
+        mock_db = {
+            "ingredients": [
+                {"sku": "10602", "name": "TOMATO HEIRLOOM CHERRY 12CT", "vendor": "GoFresh", "department": "Dry Goods, Pantry & Spices", "gl_account_type": "COGS - Food"},
+                {"sku": "7912652", "name": "POLISH, S/S K41 AERSL CAN WHT", "vendor": "US Foods", "department": "Dry Goods, Pantry & Spices", "gl_account_type": "OpEx - Cleaning/Chem"},
+            ]
+        }
+        healed = heal_v103d_pantry_taxonomy_and_opex_depts(mock_db)
+        self.assertEqual(healed, 2)
+        self.assertEqual(mock_db["ingredients"][0]["department"], "Produce & Fresh")
+        self.assertEqual(mock_db["ingredients"][1]["department"], NON_FOOD_DEPARTMENT)
+
 if __name__ == "__main__":
     unittest.main()

@@ -148,12 +148,12 @@ DOUBLETREE_DOWNTOWN_GL_TABLE: List[Dict[str, str]] = [
     # --- Dept 260: Food 11 (Primary Culinary & Banquet Food + Kitchen OS&E) ---
     {"gl_id": "food_cogs", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Cost of Food F11", "gl_code": "26006072500.000", "account_type": "COGS - Food", "system_anchor": "Food COGS (All Culinary)", "match_keywords": ""},
     {"gl_id": "dt_260_emp_meals", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Cost of Employee Meals F11", "gl_code": "26006068500.000", "account_type": "COGS - Employee Meals", "system_anchor": "", "match_keywords": "employee meal, staff meal"},
-    {"gl_id": "nf_paper", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Paper and Plastics F11", "gl_code": "26006267500.000", "account_type": "OpEx - Paper & Packaging", "system_anchor": "Paper, To-Go Boxes & Disposables", "match_keywords": "clamshell, to-go, cup, lid, straw, cutlery, napkin, tray liner, doily, foil, film, wrap, pan liner"},
+    {"gl_id": "nf_paper", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Paper and Plastics F11", "gl_code": "26006267500.000", "account_type": "OpEx - Paper & Packaging", "system_anchor": "Paper, To-Go Boxes & Disposables", "match_keywords": "clamshell, to-go, cup, lid, straw, cutlery, napkin, tray liner, doily, souffle, portion cup"},
     {"gl_id": "nf_linen", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Linen F11", "gl_code": "26006225000.000", "account_type": "OpEx - Banquet Paper", "system_anchor": "Banquet Linen Rental", "match_keywords": "linen rental, rented napkin, tablecloth rental"},
     {"gl_id": "nf_fuel", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Kitchen Fuel F11", "gl_code": "26006198000.000", "account_type": "OpEx - Banquet Fuel", "system_anchor": "Banquet Fuel & Sterno", "match_keywords": "sterno, chafing fuel, wick, butane"},
-    {"gl_id": "nf_chem", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Dishwashing Supplies F11", "gl_code": "26006123000.000", "account_type": "OpEx - Cleaning/Chem", "system_anchor": "Sanitation & Dish Chemicals", "match_keywords": "dishwashing, rinse aid, dish machine, presoak"},
-    {"gl_id": "dt_260_clean", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Cleaning Supplies F11", "gl_code": "26006040000.000", "account_type": "OpEx - Cleaning/Chem", "system_anchor": "", "match_keywords": "sanitizer, quat, bleach, degreaser, floor cleaner, mop"},
-    {"gl_id": "nf_smallwares", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Operating Supplies/Small Equipment F11", "gl_code": "26006255000.000", "account_type": "OpEx - China/Glass/Smallwares", "system_anchor": "Smallwares & Equipment", "match_keywords": "hotel pan, cambro, cutting board, thermometer, glove, nitrile, hairnet"},
+    {"gl_id": "nf_chem", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Dishwashing Supplies F11", "gl_code": "26006123000.000", "account_type": "OpEx - Cleaning/Chem", "system_anchor": "Sanitation & Dish Chemicals", "match_keywords": "dishwashing, rinse aid, dish machine, presoak, warewash"},
+    {"gl_id": "dt_260_clean", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Cleaning Supplies F11", "gl_code": "26006040000.000", "account_type": "OpEx - Cleaning/Chem", "system_anchor": "", "match_keywords": "sanitizer, quat, bleach, degreaser, floor cleaner, mop, wash n walk, flr sntzg, ss polish, stainless polish, metal polish, s/s k41, glass cleaner, disinfectant, scouring, scrub pad, grill brick, delimer"},
+    {"gl_id": "nf_smallwares", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Operating Supplies/Small Equipment F11", "gl_code": "26006255000.000", "account_type": "OpEx - China/Glass/Smallwares", "system_anchor": "Smallwares & Equipment", "match_keywords": "hotel pan, cambro, cutting board, thermometer, glove, nitrile, hairnet, foil, film, cling, pan liner, parchment, can liner, trash liner, garbage bag, paper towel, towel papr, centerpull"},
     {"gl_id": "dt_260_utensils", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Utensils F11", "gl_code": "26006065000.000", "account_type": "OpEx - China/Glass/Smallwares", "system_anchor": "", "match_keywords": "tong, ladle, spatula, whisk, serving spoon"},
     {"gl_id": "dt_260_china", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "China F11", "gl_code": "26006035000.000", "account_type": "OpEx - China/Glass/Smallwares", "system_anchor": "", "match_keywords": "china plate, porcelain, platter, bouillon"},
     {"gl_id": "dt_260_flatware", "gl_dept_code": "260", "gl_dept_name": "260 — Food 11", "gl_name": "Flatware F11", "gl_code": "26006153300.000", "account_type": "OpEx - China/Glass/Smallwares", "system_anchor": "", "match_keywords": "dinner fork, steak knife, teaspoon, flatware"},
@@ -555,10 +555,12 @@ def classify_ingredient_taxonomy_v3(name: str, vendor: str = "", pack_str: str =
         # B) Sanitation, Dishwashing & Janitorial Chemicals (GL 7315-01)
         if (
             lead_noun in {"chemical", "cleaner", "sanitizer", "detergent", "bleach", "degreaser", "rinse aid", "delimer", "soap", "disinfectant", "broom", "mop", "sponge", "pad", "wiper", "towel", "tissue"}
+            or (lead_noun == "polish" and "sausage" not in n and "kielbasa" not in n)
             or any(k in n for k in [
                 "dish detergent", "rinse aid", "quat sanitizer", "chlorine sanitizer", "bleach, liquid", "degreaser",
-                "grill brick", "scouring pad", "green scrub pad", "stainless polish", "glass cleaner", "floor cleaner",
-                "delimer", "hand soap", "paper towel roll", "centerpull towel", "bath tissue", "toilet tissue", "mop head", "wet wipe",
+                "grill brick", "scouring pad", "green scrub pad", "stainless polish", "ss polish", "s/s k", "polish, s/s", "metal polish",
+                "glass cleaner", "floor cleaner", "wash n walk", "flr sntzg", "delimer", "hand soap",
+                "paper towel roll", "towel, papr", "centerpull towel", "bath tissue", "toilet tissue", "mop head", "wet wipe",
             ])
         ):
             return NON_FOOD_DEPARTMENT, "Sanitation & Dish Chemicals", "Warewashing & Janitorial", "Chemical / Cleaning Supply"
@@ -832,12 +834,33 @@ def classify_ingredient_taxonomy_v3(name: str, vendor: str = "", pack_str: str =
         sub = "French Fries" if ("fry" in n or "fries" in n) else "Roasted / Wedge Potatoes"
         spec = "7/16 Straight-Cut Skin-On" if "7/16" in n else ("Fire-Roasted Red Wedge" if "wedge" in n else "Yukon & Red Chunk")
         return "Frozen & Prepared", "Frozen Potatoes & Fries", sub, spec
-    if any(k in n for k in ["apple", "pear", "berry", "berries", "melon", "cantaloupe", "honeydew", "pineapple", "lemon", "lime", "orange"]) and not any(ex in n for ex in ["filling", "lemon pepper", "orange pepper", "concentrate", "vinegar", "powder", "seasoning", "rub", "extract"]):
-        sub = "Orchard Pome Fruit" if ("apple" in n or "pear" in n) else "Citrus & Berries"
+    is_gofresh_vendor = ("gofresh" in v or "go fresh" in v)
+    if any(k in n for k in ["apple", "pear", "berry", "berries", "blackberry", "blueberry", "strawberry", "raspberry", "melon", "cantaloupe", "honeydew", "watermelon", "pineapple", "lemon", "lime", "orange", "grape", "mango", "kiwi", "peach", "plum", "avocado"]) and not any(ex in n for ex in ["filling", "lemon pepper", "orange pepper", "concentrate", "vinegar", "powder", "seasoning", "rub", "extract", "jelly", "jam", "syrup"]):
+        sub = "Orchard Pome Fruit" if ("apple" in n or "pear" in n) else "Citrus, Berries & Fresh Fruit"
         return "Produce & Fresh", "Fruit - Fresh", sub, str(name).strip()
-    if any(k in n for k in ["cabbage", "slaw", "beet", "bean, green", "green bean", "lettuce", "spinach", "arugula", "cauliflower", "spring mix", "asparagus"]):
+    if (
+        (
+            any(k in n for k in [
+                "cabbage", "slaw", "beet", "bean, green", "green bean", "lettuce", "spinach", "arugula",
+                "cauliflower", "spring mix", "asparagus", "kale", "broccoli", "celery", "carrot", "cucumber",
+                "zucchini", "squash", "radish", "mushroom", "microgreen", "cilantro", "parsley", "chive",
+                "bell pepper", "pepper red bell", "pepper gold bell", "pepper green bell", "pepper yellow bell",
+                "pepper orange bell", "pepper, bell", "jalapeno", "poblano", "serrano", "shallot",
+            ])
+            or (
+                "tomato" in n
+                and not any(ex in n for ex in ["ketchup", "sauce", "paste", "soup", "puree", "juice", "canned", "#10", "diced cnd", "crushed", "powder", "base"])
+            )
+            or (
+                (n.startswith("herb ") or n.startswith("herb,") or is_gofresh_vendor)
+                and any(hk in n for hk in ["basil", "rosemary", "thyme", "mint", "dill", "oregano", "sage", "tarragon", "herb"])
+                and not any(ex in n for ex in ["dried", "ground", "rub", "seasoning", "spice", "powder", "shlf"])
+            )
+        )
+        and not any(ex in n for ex in ["onion, fried", "powder", "seasoning", "spice", "base"])
+    ):
         sub = "IQF Banquet Vegetables" if "iqf" in n or "frozen" in n else "Fresh Cut / Whole Produce"
-        spec = "French-Cut Green Beans" if "bean" in n else ("Fresh Gold Beets" if "beet" in n else "Shredded Slaw Cabbage")
+        spec = "French-Cut Green Beans" if "green bean" in n or "bean, green" in n else ("Fresh Gold Beets" if "beet" in n else str(name).strip())
         return "Produce & Fresh", "Vegetables & Greens", sub, spec
 
     # --- 6. BAKERY & DOUGH ---
@@ -875,6 +898,9 @@ def classify_ingredient_taxonomy_v3(name: str, vendor: str = "", pack_str: str =
         return "Dry Goods, Pantry & Spices", "Nuts & Dried Fruit", "Shelled Tree Nuts", "Unsalted Walnut Pieces"
     if "onion, fried" in n:
         return "Dry Goods, Pantry & Spices", "Spices, Rubs & Dry Mixes", "Dry Toppings", "Crispy Fried Onions"
+
+    if is_gofresh_vendor:
+        return "Produce & Fresh", "Vegetables & Greens", "Fresh Cut / Whole Produce", str(name).strip()
 
     return "Dry Goods, Pantry & Spices", "Spices, Rubs & Dry Mixes", "Spices & Dry Bases", "Dry Mix / Spice Base"
 
@@ -6084,6 +6110,41 @@ def resolve_birchstreet_gl(
         )
 
     if dept.startswith("Non-Food:"):
+        # v1.0.3d: Separate BOH Kitchen Disposables (foil, film, gloves, can liners, paper towels) into
+        # Operating Supplies/Small Equipment when present, keeping Paper & Plastics for guest-facing disposables,
+        # and route general cleaners/SS polish into Cleaning Supplies while Dishwashing keeps warewash chems!
+        _ops_row = by_id.get("nf_smallwares") or next(
+            (r for r in gl_rows if "operating supplies" in r["gl_name"].lower() and str(r.get("gl_dept_code", "")) in ("", "260")),
+            None,
+        )
+        _clean_row = by_id.get("dt_260_clean") or next(
+            (r for r in gl_rows if "cleaning supplies" in r["gl_name"].lower() and str(r.get("gl_dept_code", "")) in ("", "260")),
+            None,
+        )
+        _is_boh_operating_supply = any(k in item_blob for k in [
+            "foil", "film", "cling", "pan liner", "liner, pan", "parchment",
+            "can liner", "liner, can", "trash liner", "liner, trash", "liner, trsh", "garbage bag", "bag, trash", "bag, trsh", "bag, garb",
+            "paper towel", "towel, papr", "towel, paper", "towel, ctrpl", "centerpull",
+            "glove", "nitrile", "vinyl glove", "poly glove", "hairnet", "beardnet",
+        ]) and not any(gk in item_blob for gk in ["clamshell", "hinged", "cutlery", "cup", "lid", "straw", "napkin"])
+        _is_warewash_only = any(k in item_blob for k in ["dishwashing", "rinse aid", "dish machine", "presoak", "warewash", "dish detergent"])
+        _is_general_cleaning = (
+            not _is_warewash_only
+            and (
+                fam == "Sanitation & Dish Chemicals"
+                or any(k in item_blob for k in [
+                    "polish, s/s", "ss polish", "stainless polish", "metal polish", "wash n walk", "flr sntzg",
+                    "cleaner", "sanitizer", "quat", "bleach", "degreaser", "disinfectant", "delimer", "scrub pad", "grill brick", "mop",
+                ])
+            )
+            and not _is_boh_operating_supply
+        )
+        if _is_boh_operating_supply and _ops_row is not None and "operating supplies" in _ops_row["gl_name"].lower():
+            override_code = str(ing.get("custom_gl_override", "")).strip()
+            return _ops_row["gl_name"], (override_code or _ops_row["gl_code"]), _ops_row["account_type"]
+        if _is_general_cleaning and _clean_row is not None:
+            override_code = str(ing.get("custom_gl_override", "")).strip()
+            return _clean_row["gl_name"], (override_code or _clean_row["gl_code"]), _clean_row["account_type"]
         target_anchor = fam
     elif dept == "Bar: Spirits & Cordials":
         target_anchor = "Beverage — Liquor COGS"
@@ -7157,7 +7218,17 @@ def apply_invoice_gl_overrides_to_stage_bundle(
                 s_row["custom_gl_class"] = picked["gl_name"]
                 s_row["custom_gl_override"] = picked["gl_code"]
                 v_rates = get_purveyor_tax_rates(db_data, s_row.get("vendor") or stg_bundle.get("tax_summary", {}).get("vendor", "US Foods"))
-                is_opex = str(picked["account_type"]).startswith("OpEx") or s_row.get("department") == NON_FOOD_DEPARTMENT
+                picked_is_opex = str(picked["account_type"]).startswith("OpEx")
+                if picked_is_opex:
+                    s_row["department"] = NON_FOOD_DEPARTMENT
+                elif s_row.get("department") == NON_FOOD_DEPARTMENT and str(picked["account_type"]).startswith("COGS"):
+                    _rec_d, _rec_f, _, _ = classify_ingredient_taxonomy_v3(
+                        s_row.get("name", ""), s_row.get("vendor", ""), s_row.get("pack_size_str", "")
+                    )
+                    s_row["department"] = _rec_d if _rec_d != NON_FOOD_DEPARTMENT else "Dry Goods, Pantry & Spices"
+                    if _rec_d != NON_FOOD_DEPARTMENT:
+                        s_row["canonical_family"] = _rec_f
+                is_opex = picked_is_opex or s_row.get("department") == NON_FOOD_DEPARTMENT
                 new_tax_pct = float(v_rates["non_food_tax_pct"] if is_opex else v_rates["food_tax_pct"])
                 is_zero_oos = bool(s_row.get("is_oos") and float(s_row.get("pct_change", 0.0) or 0.0) == 0.0)
                 ext_v = 0.0 if is_zero_oos else float(s_row.get("line_extended_total", s_row.get("price", 0.0)) or 0.0)
@@ -7175,8 +7246,15 @@ def apply_invoice_gl_overrides_to_stage_bundle(
             p_row["GL Account"] = sr.get("gl_label") or format_gl_account_option_label(sr)
             p_row["BirchStreet GL"] = sr.get("gl_code", "")
             p_row["P&L Bucket"] = sr.get("gl_account_type", "")
+            p_row["Department"] = sr.get("department", p_row.get("Department", ""))
             p_row["Tax %"] = sr.get("tax_rate_pct", p_row.get("Tax %", 0.0))
             p_row["Est. Tax ($)"] = sr.get("est_tax_dollars", p_row.get("Est. Tax ($)", 0.0))
+            # v1.0.3d: Live-flip the Action icon between New Non-Food (📦) and New Vault SKU (🆕) on GL switch!
+            _sr_is_opex = str(sr.get("gl_account_type", "")).startswith("OpEx") or sr.get("department") == NON_FOOD_DEPARTMENT
+            if _sr_is_opex and act == "🆕 New Vault SKU":
+                p_row["Action"] = "📦 New Non-Food / OS&E"
+            elif (not _sr_is_opex) and act == "📦 New Non-Food / OS&E":
+                p_row["Action"] = "🆕 New Vault SKU"
 
     _df_stg_ov = list(stg_bundle.get("delivery_fees_staged") or [])
     _df_tot_ov = round(sum(float(d.get("amount", 0.0) or 0.0) for d in _df_stg_ov), 2)
@@ -7368,6 +7446,23 @@ def stage_batch_invoice_dataframe(
             row_pricing_mode = "Per LB"
         b_name, b_tier = classify_brand("", raw_desc, row_vendor)
         dept, fam, primal_sub, spec = classify_ingredient_taxonomy_v3(raw_desc, row_vendor, ps)
+        _ex_saved_ing = existing_by_sku.get(raw_sku) or {}
+        if _ex_saved_ing:
+            _ex_gl_probe = {
+                "name": raw_desc, "vendor": row_vendor, "pack_size_str": ps,
+                "department": _ex_saved_ing.get("department") or dept,
+                "canonical_family": _ex_saved_ing.get("canonical_family") or fam,
+            }
+            if _ex_saved_ing.get("custom_gl_class"):
+                _ex_gl_probe["custom_gl_class"] = _ex_saved_ing["custom_gl_class"]
+            if _ex_saved_ing.get("custom_gl_override"):
+                _ex_gl_probe["custom_gl_override"] = _ex_saved_ing["custom_gl_override"]
+            if _ex_saved_ing.get("custom_gl_class") or _ex_saved_ing.get("custom_gl_override"):
+                _ex_res_gl = resolve_birchstreet_gl_full(_ex_gl_probe, s.get("birchstreet_gl_table") or s.get("birchstreet_gl_map"))
+                if str(_ex_res_gl.get("account_type", "")).startswith("OpEx"):
+                    dept = NON_FOOD_DEPARTMENT
+                elif str(_ex_res_gl.get("account_type", "")).startswith("COGS") and dept == NON_FOOD_DEPARTMENT:
+                    dept = _ex_saved_ing.get("department") if _ex_saved_ing.get("department") != NON_FOOD_DEPARTMENT else "Dry Goods, Pantry & Spices"
         is_nf = (dept == NON_FOOD_DEPARTMENT)
         appl_tax_pct = tax_rates["non_food_tax_pct"] if is_nf else tax_rates["food_tax_pct"]
 
@@ -7481,6 +7576,8 @@ def stage_batch_invoice_dataframe(
             elif pct_chg > 0 and creep_30d_pct >= thresh and prior_steps_30d >= 1:
                 is_creep_spike = True
                 action = f"📈 CREEP SPIKE +{pct_chg:.1f}% (+{creep_30d_pct:.1f}% / {creep_days}d)"
+            elif pct_chg <= -thresh:
+                action = f"🟢 DROP {pct_chg:.1f}%"
             elif pct_chg != 0:
                 action = f"🔄 Price Update ({pct_chg:+.1f}%)"
             else:
@@ -7523,6 +7620,8 @@ def stage_batch_invoice_dataframe(
             elif pct_chg > 0 and creep_30d_pct >= thresh and prior_steps_30d >= 1:
                 is_creep_spike = True
                 action = f"📈 CREEP SPIKE +{pct_chg:.1f}% (+{creep_30d_pct:.1f}% / {creep_days}d)"
+            elif pct_chg <= -thresh:
+                action = f"🟢 DROP {pct_chg:.1f}%"
             elif pct_chg != 0:
                 action = f"🔄 Price Update ({pct_chg:+.1f}%)"
             else:
@@ -7705,21 +7804,23 @@ def stage_batch_invoice_dataframe(
         act = str(pr_row.get("Action", ""))
         if act.startswith("🛑"):
             return 0
-        if act.startswith("📈"):
-            return 1
         if "SHORT / OUT" in act:
-            return 2
+            return 1
         if act.startswith("🚨 SPIKE"):
+            return 2
+        if act.startswith("📈"):
             return 3
-        if act.startswith("💳"):
+        if act.startswith("🟢"):
             return 4
         if act.startswith("🔄"):
             return 5
-        if act.startswith("📦"):
+        if act.startswith("💳"):
             return 6
-        if act.startswith("✅"):
+        if act.startswith(("🆕", "📦")):
             return 7
-        return 8
+        if act.startswith("✅"):
+            return 8
+        return 9
 
     final_preview = sorted(raw_final_preview, key=_alert_sort_rank)
     cogs_staged = [x for x in final_staged if x["department"] != NON_FOOD_DEPARTMENT]
@@ -7961,6 +8062,8 @@ def commit_staged_batch_invoices(
                 target["custom_gl_class"] = stg["custom_gl_class"]
             if stg.get("custom_gl_override"):
                 target["custom_gl_override"] = stg["custom_gl_override"]
+            if (stg.get("custom_gl_class") or stg.get("custom_gl_override")) and stg.get("department"):
+                target["department"] = stg["department"]
         else:
             new_cnt += 1
             commit_price = stg["price"]
@@ -13387,6 +13490,37 @@ def resolve_birchstreet_gl_full(
         "account_type": gl_tp,
     }
 
+
+
+def heal_v103d_pantry_taxonomy_and_opex_depts(db_data: Dict[str, Any]) -> int:
+    """
+    v1.0.3d Idempotent Pantry Auto-Healer:
+      1) Moves already-committed GoFresh Produce SKUs out of the Dry Goods fallback into `Produce & Fresh`.
+      2) Syncs any SKU coded to an `OpEx` GL (e.g., Cleaning Supplies F11 / Operating Supplies) into
+         `Non-Food: Paper, Fuel & OS&E` so it stays permanently out of culinary recipe dropdowns & Food tax.
+    """
+    healed = 0
+    for ing in (db_data.get("ingredients") or []):
+        v_low = str(ing.get("vendor", "") or "").lower()
+        dept = str(ing.get("department", "") or "")
+        gl_tp = str(ing.get("gl_account_type", "") or "")
+        if gl_tp.startswith("OpEx") and dept != NON_FOOD_DEPARTMENT:
+            ing["department"] = NON_FOOD_DEPARTMENT
+            healed += 1
+            continue
+        if ("gofresh" in v_low or "go fresh" in v_low) and dept == "Dry Goods, Pantry & Spices":
+            nd, nf, nsub, nspec = classify_ingredient_taxonomy_v3(
+                ing.get("vendor_invoice_desc") or ing.get("name", ""),
+                ing.get("vendor", ""),
+                ing.get("pack_size_str", ""),
+            )
+            if nd != dept:
+                ing["department"] = nd
+                ing["canonical_family"] = nf
+                ing["primal_subgroup"] = nsub
+                ing["cut_spec"] = nspec
+                healed += 1
+    return healed
 
 def restamp_all_vault_skus_with_gl_table(db_data: Dict[str, Any]) -> int:
     """Re-stamps 2-Tier `gl_dept_code`, `gl_dept_name`, `gl_class`, `gl_code`, and `gl_account_type` across every Vault SKU."""

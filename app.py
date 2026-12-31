@@ -219,6 +219,7 @@ from models import (
     resolve_birchstreet_gl_full,
     get_invoice_gl_account_options,
     apply_invoice_gl_overrides_to_stage_bundle,
+    heal_v103d_pantry_taxonomy_and_opex_depts,
     restamp_all_vault_skus_with_gl_table,
     apply_doubletree_downtown_gl_preset,
     apply_standard_usali_gl_preset,
@@ -400,6 +401,12 @@ prop_gl_codes = get_property_primary_gl_codes(db)
 def save_db(data: Dict[str, Any]) -> None:
     """Sandbox-aware persistence wrapper: writes strictly to `platesigma_sales_sandbox.db` when Sales Mode is ON!"""
     _raw_save_db(data, sandbox_mode=IS_SALES_SANDBOX)
+
+
+if not IS_SALES_SANDBOX and not settings.get("v103d_pantry_healed"):
+    heal_v103d_pantry_taxonomy_and_opex_depts(db)
+    settings["v103d_pantry_healed"] = True
+    save_db(db)
 
 
 def push_undo(action_label: str) -> Dict[str, Any]:
@@ -11070,10 +11077,10 @@ with main_work_col:
                         if _xl_mode and not _xl_df.empty:
                             _dig_inv_notices.append(f"**{uf.name}** ({len(_xl_df)} lines via `{_xl_mode}` • $0.00 AI tokens)")
                 if _dig_inv_notices:
-                    st.success("⚡ **Native Digital Invoice Parser (v1.0.3c):** " + "  •  ".join(_dig_inv_notices))
+                    st.success("⚡ **Native Digital Invoice Parser (v1.0.3d):** " + "  •  ".join(_dig_inv_notices))
                 if _ai_inv_notices:
                     _ok_c1, _ok_c2 = st.columns([3.3, 1.0], gap="small", vertical_alignment="center")
-                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3c):** " + "  •  ".join(_ai_inv_notices))
+                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3d):** " + "  •  ".join(_ai_inv_notices))
                     if _ok_c2.button("🔄 Re-Scan PDF", use_container_width=True, key="btn_t7_rescan_ai_ok"):
                         st.session_state["_sigma_ai_inv_cache"] = {}
                         st.rerun()
@@ -11212,8 +11219,8 @@ with main_work_col:
                                 _cur_gl_ov[_sk_e] = _picked_lbl
                                 _inline_changed = True
                         if _inline_changed:
-                            stg_bundle = apply_invoice_gl_overrides_to_stage_bundle(db, stg_bundle, _cur_gl_ov)
-                            tx_s = stg_bundle["tax_summary"]
+                            st.session_state["_t7_gl_editor_rev"] = _gl_ed_rev + 1
+                            st.rerun()
 
                         # Bulk GL Coder Bar (Whole Invoice OR Multi-Line Checked Bulk Assign)
                         _def_bulk_idx = next((i for i, o in enumerate(_gl_opts_inv) if "650" in o and "Food RS" in o), 0)
