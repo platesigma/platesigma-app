@@ -6904,5 +6904,196 @@ Poached Pear Spice Cake"""
         self.assertFalse(stg_ok["duplicate_check"]["is_duplicate"])
 
 
+    def test_127_v103c_sysco_hfp_csv_parser_and_split_vs_case_pricing(self):
+        """v1.0.3c: Native Sysco Shop H/F/P CSV parser extracts PO #, Order #, SUPC, Pack/Size, Brand, Case/Split Qty & $535.11 exact total."""
+        from db import init_db
+        from models import load_invoice_spreadsheet_dataframe, stage_batch_invoice_dataframe
+
+        sysco_csv = (
+            "H,O0601,26,972124,Dec 20 2026,2800823,N,PO664-4316,DOUBLETREE,616 W 7TH ST,535.11,7,DELIVERED\n"
+            "F,SUPC,Case Qty,Split Qty,Cust #,Pack/Size,Brand,Description,Mfr #,Per Lb,Case $,Each $\n"
+            "P,7168721,6,0,,150/2.25OZ,DBLTREE,Dough Cookie Chocolate Chip,,N,82.05,\n"
+            "P,7199866,1,0,,12/12 CT,WHLFIMP,Egg Hardcooked Cgfree,,N,42.81,\n"
+        ).encode("utf-8")
+
+        df, mode = load_invoice_spreadsheet_dataframe(sysco_csv, "Dec 20 2026_03_24 PM.csv")
+        self.assertEqual(mode, "Sysco Shop H/F/P CSV")
+        self.assertEqual(len(df), 2)
+        self.assertEqual(df["SKU"].tolist(), ["7168721", "7199866"])
+        self.assertEqual(df["PO #"].tolist(), ["PO664-4316", "PO664-4316"])
+        self.assertEqual(df["Order #"].tolist(), ["2800823", "2800823"])
+        self.assertEqual(df["Invoice Date"].tolist(), ["2026-12-20", "2026-12-20"])
+        self.assertEqual(df["Purveyor"].tolist(), ["Sysco", "Sysco"])
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        # Even if user leaves dropdown on US Foods, Sysco Purveyor column forces 0.000% food tax & exact $535.11 total!
+        stg = stage_batch_invoice_dataframe(db_t, df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertEqual(len(stg["staged_updates"]), 2)
+        self.assertEqual(stg["tax_summary"]["vendor"], "Sysco")
+        self.assertAlmostEqual(stg["tax_summary"]["food_tax_pct"], 0.0, places=3)
+        self.assertAlmostEqual(stg["tax_summary"]["food_pretax_subtotal"], 535.11, places=2)
+        self.assertAlmostEqual(stg["tax_summary"]["estimated_invoice_total_with_tax"], 535.11, places=2)
+        self.assertEqual(stg["order_numbers"], ["2800823"])
+        self.assertEqual(stg["po_analysis"]["po_numbers"], ["PO664-4316"])
+
+
+    def test_128_v103c_gofresh_digital_pdf_parser_header_metadata_and_zero_row_vision_fallback(self):
+        """v1.0.3c: GoFresh Produce digital PDF parser extracts all 17 lines ($832.85), Invoice/Order/PO #s, 0% tax, and falls back on 0 priced rows."""
+        from db import init_db
+        from models import (
+            _extract_digital_pdf_header_metadata,
+            _parse_gofresh_or_tabular_text_lines,
+            stage_batch_invoice_dataframe,
+            extract_digital_pdf_invoice_dataframe,
+        )
+        import pandas as pd
+
+        gf_lines = [
+            "GoFresh Produce",
+            "1691 N 161st E Ave",
+            "Tulsa, Oklahoma 74116",
+            "Invoice Date",
+            "02746249 Dec. 3, 2026",
+            "Order no. Order date Cust. no. PO no. Ship via C/P Terms",
+            "ZG5MWZ Dec. 3, 2026 9999 PO664-4194",
+            "Order qty. Unit Item code Item name Ship qty. Unit Price Line total",
+            "3 CASE 10559 MELON CANTALOUPE 9-12CT 3 CASE $38.59 $115.77",
+            "1 CASE 10577 SPINACH FLAT 4/2.5LB 1 CASE $22.00 $22.00",
+            "3 CASE 10595 BERRY BLACKBERRY 12CT 3 CASE $26.93 $80.79",
+            "3 CASE 10602 TOMATO HEIRLOOM CHERRY 12CT 3 CASE $31.45 $94.35",
+            "1 EACH 10610 JUICE FRESH LEMON 1GAL 1 EACH $16.21 $16.21",
+            "2 CASE 10781 GRAPE RED SEEDLESS 18-20LB 2 CASE $36.24 $72.48",
+            "1 CASE 10851 LETTUCE ROMAINE 24CT 1 CASE $30.14 $30.14",
+            "2 CASE 10912 KALE BABY 2/1.5LB 2 CASE $21.10 $42.20",
+            "4 CASE 10936 PINEAPPLE PREM GOLDEN 6-7CT 4 CASE $24.84 $99.36",
+            "1 EACH 11015 HERB BASIL 1LB 1 EACH $12.18 $12.18",
+            "1 CASE 11063 ORANGE 88CT 40LB 1 CASE $34.07 $34.07",
+            "1 CASE 11082 TOMATO 2 LAYER 5X6 20LB 1 CASE $55.50 $55.50",
+            "1 EACH 11137 HERB ROSEMARY 1LB 1 EACH $12.48 $12.48",
+            "1 CASE 11389 LIME 175CT 40LB 1 CASE $42.95 $42.95",
+            "1 CASE 11405 LEMON 165CT 40LB 1 CASE $41.92 $41.92",
+            "1 EACH 11708 PEPPER RED BELL 5LB 5LB 1 EACH $17.85 $17.85",
+            "1 CASE 11806 PEPPER GOLD BELL 22-25LB 1 CASE $42.60 $42.60",
+            "Total $832.85",
+        ]
+        meta = _extract_digital_pdf_header_metadata(gf_lines)
+        self.assertEqual(meta["purveyor"], "GoFresh")
+        self.assertEqual(meta["invoice_number"], "02746249")
+        self.assertEqual(meta["order_number"], "ZG5MWZ")
+        self.assertEqual(meta["po_number"], "PO664-4194")
+        self.assertEqual(meta["invoice_date"], "2026-12-03")
+
+        rows = _parse_gofresh_or_tabular_text_lines(gf_lines, meta)
+        self.assertEqual(len(rows), 17)
+        df = pd.DataFrame(rows)
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        # Even if user leaves dropdown on US Foods, GoFresh auto-routes to 0.000% tax & $832.85 exact!
+        stg = stage_batch_invoice_dataframe(db_t, df, "US Foods", "SKU", "Item Description", "(Auto-Detect Across Row)", "Invoice Price", po_col="PO #")
+        self.assertEqual(len(stg["staged_updates"]), 17)
+        self.assertEqual(stg["tax_summary"]["vendor"], "GoFresh")
+        self.assertAlmostEqual(stg["tax_summary"]["food_tax_pct"], 0.0, places=3)
+        self.assertAlmostEqual(stg["tax_summary"]["food_pretax_subtotal"], 832.85, places=2)
+        self.assertAlmostEqual(stg["tax_summary"]["estimated_invoice_total_with_tax"], 832.85, places=2)
+        self.assertEqual(stg["invoice_numbers"], ["02746249"])
+        self.assertEqual(stg["order_numbers"], ["ZG5MWZ"])
+        self.assertEqual(stg["po_analysis"]["po_numbers"], ["PO664-4194"])
+
+        # Verify inline produce pack-size math on key GoFresh SKUs
+        by_sku = {x["sku"]: x for x in stg["staged_updates"]}
+        self.assertAlmostEqual(by_sku["10781"]["pack_qty"], 19.0, places=2)     # GRAPE 18-20LB -> 19 lb avg (NOT 360!)
+        self.assertEqual(by_sku["10781"]["pack_unit"], "lb")
+        self.assertAlmostEqual(by_sku["11806"]["pack_qty"], 23.5, places=2)     # PEPPER GOLD 22-25LB -> 23.5 lb avg
+        self.assertAlmostEqual(by_sku["10559"]["pack_qty"], 10.5, places=2)     # MELON 9-12CT -> 10.5 each avg
+        self.assertAlmostEqual(by_sku["10936"]["pack_qty"], 6.5, places=2)      # PINEAPPLE 6-7CT -> 6.5 each avg
+        self.assertAlmostEqual(by_sku["11063"]["pack_qty"], 40.0, places=2)     # ORANGE 88CT 40LB -> 40 lb (weight over count!)
+        self.assertEqual(by_sku["11063"]["pack_unit"], "lb")
+        self.assertAlmostEqual(by_sku["11082"]["pack_qty"], 20.0, places=2)     # TOMATO 2 LAYER 5X6 20LB -> 20 lb
+        self.assertAlmostEqual(by_sku["10577"]["pack_qty"], 10.0, places=2)     # SPINACH 4/2.5LB -> 10 lb
+        self.assertAlmostEqual(by_sku["10610"]["pack_qty"], 1.0, places=2)      # JUICE 1GAL -> 1 gal
+        self.assertEqual(by_sku["10610"]["pack_unit"], "gal")
+
+        # Empty/unparseable bytes return empty DataFrame so app.py falls back to SigmaAI Vision
+        empty_df = extract_digital_pdf_invoice_dataframe(b"%PDF-1.4 empty")
+        self.assertTrue(empty_df.empty)
+
+
+    def test_129_v103c_inline_produce_pack_size_ranges_vs_sysco_multipack(self):
+        """v1.0.3c: Produce min-max ranges average cleanly while Sysco dash multi-packs still multiply."""
+        from models import parse_usf_pack_size
+
+        _, q_gr, u_gr, _ = parse_usf_pack_size("GRAPE RED SEEDLESS 18-20LB")
+        self.assertAlmostEqual(q_gr, 19.0, places=2)
+        self.assertEqual(u_gr, "lb")
+
+        _, q_pb, u_pb, _ = parse_usf_pack_size("PEPPER GOLD BELL 22-25LB")
+        self.assertAlmostEqual(q_pb, 23.5, places=2)
+        self.assertEqual(u_pb, "lb")
+
+        _, q_ml, u_ml, _ = parse_usf_pack_size("MELON CANTALOUPE 9-12CT")
+        self.assertAlmostEqual(q_ml, 10.5, places=2)
+        self.assertEqual(u_ml, "each")
+
+        _, q_or, u_or, _ = parse_usf_pack_size("ORANGE 88CT 40LB")
+        self.assertAlmostEqual(q_or, 40.0, places=2)
+        self.assertEqual(u_or, "lb")
+
+        # Sysco dash multi-pack (12 packs of 3 lb) still multiplies to 36 lb!
+        _, q_sys, u_sys, _ = parse_usf_pack_size("12-3 LB")
+        self.assertAlmostEqual(q_sys, 36.0, places=2)
+        self.assertEqual(u_sys, "lb")
+
+        # Sysco slash packs
+        _, q_ck, u_ck, _ = parse_usf_pack_size("150/2.25OZ")
+        self.assertAlmostEqual(q_ck, 337.5, places=2)
+        self.assertEqual(u_ck, "oz")
+
+
+    def test_130_v103c_delivery_fees_factored_into_gl260_food_cost_while_preserving_kpi_and_ledger(self):
+        """v1.0.3c: Tracked delivery fees roll into GL 260 (Cost of Food F11) & culinary MTD COGS while staying visible in KPI & delivery ledger."""
+        import pandas as pd
+        from db import init_db
+        from models import (
+            apply_doubletree_downtown_gl_preset,
+            stage_batch_invoice_dataframe,
+            commit_staged_batch_invoices,
+            summarize_delivery_fees_by_purveyor,
+        )
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        apply_doubletree_downtown_gl_preset(db_t)
+
+        tb_df = pd.DataFrame([
+            {"Invoice #": "89736", "PO #": "PO664-4220", "SKU": "TB-103", "Item Description": "Choice Ribeye Lip-On", "Pack/Size": "1/LB", "Qty": 100.0, "Invoice Price": 15.00},
+            {"Invoice #": "89736", "PO #": "PO664-4220", "SKU": "TB-DELIV-01", "Item Description": "Delivery", "Pack/Size": "1 each", "Qty": 1.0, "Invoice Price": 5.00},
+            {"Invoice #": "90174", "PO #": "PO664-4281", "SKU": "TB-DELIV-02", "Item Description": "Delivery", "Pack/Size": "1 each", "Qty": 1.0, "Invoice Price": 5.00},
+        ])
+        stg = stage_batch_invoice_dataframe(db_t, tb_df, "Tulsa Beef", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+
+        # KPI Cards unchanged: pure food = $1,500.00, Delivery Fees KPI = $10.00, Est. Total = $1,510.00
+        self.assertAlmostEqual(stg["tax_summary"]["food_pretax_subtotal"], 1500.00, places=2)
+        self.assertAlmostEqual(stg["tax_summary"]["delivery_fees_total"], 10.00, places=2)
+        self.assertAlmostEqual(stg["tax_summary"]["estimated_invoice_total_with_tax"], 1510.00, places=2)
+        # GL 260 Cost of Food F11 allocation & culinary_food_pretax_subtotal factor in the $10.00 delivery fee!
+        self.assertAlmostEqual(stg["tax_summary"]["culinary_food_pretax_subtotal"], 1510.00, places=2)
+        gl260 = next(r for r in stg["gl_spend_breakdown"] if r["gl_dept_code"] == "260")
+        self.assertAlmostEqual(gl260["pretax_subtotal"], 1510.00, places=2)
+        self.assertAlmostEqual(gl260["total_with_tax"], 1510.00, places=2)
+        self.assertAlmostEqual(gl260["delivery_fees_included"], 10.00, places=2)
+
+        # Commit preserves Pantry purity (only 1 food SKU), tracks $10.00 in delivery_fee_ledger, AND posts $1,510.00 to GL 260!
+        c_res = commit_staged_batch_invoices(
+            db_t, stg["staged_updates"], "Tulsa Beef",
+            delivery_fees=stg["delivery_fees_staged"],
+            po_numbers=stg["po_analysis"]["po_numbers"],
+            batch_fingerprint=stg["batch_fingerprint"],
+            invoice_numbers=stg["invoice_numbers"],
+        )
+        self.assertEqual(c_res["new_count"], 1)
+        self.assertAlmostEqual(c_res["delivery_fee_dollars"], 10.00, places=2)
+        self.assertAlmostEqual(c_res["culinary_food_pretax_subtotal"], 1510.00, places=2)
+        rollup = summarize_delivery_fees_by_purveyor(db_t)
+        self.assertAlmostEqual(rollup[0]["Total Delivery Fees ($)"], 10.00, places=2)
+
 if __name__ == "__main__":
     unittest.main()

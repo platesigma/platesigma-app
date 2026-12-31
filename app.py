@@ -329,6 +329,7 @@ from models import (
     sync_parent_gl_budgets_and_outlets,
     build_outlet_menu_engineering_matrix,
     extract_digital_pdf_invoice_dataframe,
+    load_invoice_spreadsheet_dataframe,
     log_paper_ticket_or_expense_run,
     build_month_end_chef_expense_report_excel_bytes,
     evaluate_banquet_labor_and_server_ratios,
@@ -11018,6 +11019,7 @@ with main_work_col:
             if up_inv_files:
                 frames = []
                 _ai_inv_notices = []
+                _dig_inv_notices = []
                 _ai_inv_errors = []
                 _ai_inv_cache = st.session_state.setdefault("_sigma_ai_inv_cache", {})
                 _sigma_inv_key = resolve_sigma_ai_api_key(db, getattr(st, "secrets", None))
@@ -11025,9 +11027,12 @@ with main_work_col:
                     fn_l = uf.name.lower()
                     f_bytes = uf.getvalue()
                     if fn_l.endswith(".csv"):
-                        frames.append(pd.read_csv(io.BytesIO(f_bytes)))
+                        _csv_df, _csv_mode = load_invoice_spreadsheet_dataframe(f_bytes, uf.name)
+                        frames.append(_csv_df)
+                        if _csv_mode and not _csv_df.empty:
+                            _dig_inv_notices.append(f"**{uf.name}** ({len(_csv_df)} lines via `{_csv_mode}` • $0.00 AI tokens)")
                     elif fn_l.endswith((".png", ".jpg", ".jpeg", ".webp")):
-                        _ck = f"v103b::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
+                        _ck = f"v103c::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
                         if _ck not in _ai_inv_cache:
                             with st.spinner(f"🤖 SigmaAI™ Vision reading handwritten ticket '{uf.name}'..."):
                                 _ai_inv_cache[_ck] = extract_vision_invoice_dataframe(
@@ -11043,9 +11048,11 @@ with main_work_col:
                         _dig_df = extract_digital_pdf_invoice_dataframe(f_bytes)
                         if not _dig_df.empty:
                             frames.append(_dig_df)
+                            _det_pv = str(_dig_df["Purveyor"].iloc[0]).strip() if "Purveyor" in _dig_df.columns and str(_dig_df["Purveyor"].iloc[0]).strip() else "Digital PDF"
+                            _dig_inv_notices.append(f"**{uf.name}** ({len(_dig_df)} lines via `{_det_pv} Digital PDF` • $0.00 AI tokens)")
                         else:
                             # Scanned paper PDF (e.g., handwritten Tulsa Beef scanner email!) -> auto-route to SigmaAI™ Vision!
-                            _ck = f"v103b::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
+                            _ck = f"v103c::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
                             if _ck not in _ai_inv_cache:
                                 with st.spinner(f"🤖 Scanned PDF detected — SigmaAI™ Vision reading '{uf.name}'..."):
                                     _ai_inv_cache[_ck] = extract_vision_invoice_dataframe(
@@ -11058,10 +11065,15 @@ with main_work_col:
                             else:
                                 _ai_inv_errors.append(f"**{uf.name}:** {_vres.get('reason')}")
                     else:
-                        frames.append(pd.read_excel(io.BytesIO(f_bytes)))
+                        _xl_df, _xl_mode = load_invoice_spreadsheet_dataframe(f_bytes, uf.name)
+                        frames.append(_xl_df)
+                        if _xl_mode and not _xl_df.empty:
+                            _dig_inv_notices.append(f"**{uf.name}** ({len(_xl_df)} lines via `{_xl_mode}` • $0.00 AI tokens)")
+                if _dig_inv_notices:
+                    st.success("⚡ **Native Digital Invoice Parser (v1.0.3c):** " + "  •  ".join(_dig_inv_notices))
                 if _ai_inv_notices:
                     _ok_c1, _ok_c2 = st.columns([3.3, 1.0], gap="small", vertical_alignment="center")
-                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3b):** " + "  •  ".join(_ai_inv_notices))
+                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3c):** " + "  •  ".join(_ai_inv_notices))
                     if _ok_c2.button("🔄 Re-Scan PDF", use_container_width=True, key="btn_t7_rescan_ai_ok"):
                         st.session_state["_sigma_ai_inv_cache"] = {}
                         st.rerun()
@@ -11094,10 +11106,13 @@ with main_work_col:
                     cols = list(inv_df.columns)
                     po_opts_c = ["(Auto-Detect PO#)", "(None)"] + cols
                     po_idx_def = next((i + 2 for i, cl in enumerate(cols) if re.search(r"(?i)(?:^|\b)(?:po\s*#|po\s*no\.?|po\s*number|po_number|purchase\s*order)(?:\b|$)|^po$", str(cl).strip())), 0)
-                    sku_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["sku", "product number", "product #", "prod #", "item #", "item no", "supc"])), 0)
-                    desc_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["desc", "item description", "product name", "name"]) and i != sku_idx_def), min(1, len(cols) - 1))
+                    sku_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["sku", "supc", "item code", "product code", "product number", "product #", "prod #", "item #", "item no"])), 0)
+                    desc_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["desc", "item description", "item name", "product name", "name"]) and i != sku_idx_def), min(1, len(cols) - 1))
                     pack_idx_def = next((i + 1 for i, cl in enumerate(cols) if "pack" in str(cl).lower() or "size" in str(cl).lower()), 0)
-                    prc_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["invoice price", "price", "cost", "amt"]) and "mode" not in str(cl).lower()), len(cols) - 1)
+                    prc_idx_def = next(
+                        (i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["invoice price", "case $", "unit price", "price"]) and "mode" not in str(cl).lower() and "total" not in str(cl).lower()),
+                        next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["price", "cost", "amt"]) and "mode" not in str(cl).lower()), len(cols) - 1),
+                    )
                     c0, c1, c2, c3, c4 = st.columns(5)
                     po_c = c0.selectbox("PO # Column:", po_opts_c, index=po_idx_def, key="t7_po_col_sel")
                     sku_c = c1.selectbox("SKU Column:", cols, index=sku_idx_def)
@@ -11263,11 +11278,13 @@ with main_work_col:
 
                     _cul_food_pretax = float(tx_s.get("culinary_food_pretax_subtotal", tx_s.get("food_pretax_subtotal", 0.0)) or 0.0)
                     _retail_mkt_pretax = float(tx_s.get("retail_market_pretax_subtotal", 0.0) or 0.0)
+                    _deliv_incl_gl260 = float(tx_s.get("delivery_fees_total", 0.0) or 0.0)
                     _net_food_inv_add = round(max(0.0, _cul_food_pretax - float(tx_s.get("credit_memos_total", 0.0) or 0.0)), 2)
                     if _net_food_inv_add > 0:
                         _ret_note = f" • Excludes ${_retail_mkt_pretax:,.2f} coded to Retail 650" if _retail_mkt_pretax > 0 else ""
+                        _deliv_note = f" • Incl. ${_deliv_incl_gl260:,.2f} tracked delivery fee(s) in GL 260" if _deliv_incl_gl260 > 0 else ""
                         _feed_mtd_cogs_chk = st.checkbox(
-                            f"📈 Add Culinary Food COGS (+${_net_food_inv_add:,.2f}) to Live MTD Verified COGS (Feeds Live Pilot Ending FC %{_ret_note} — leave unchecked for prior-month historical drops)",
+                            f"📈 Add Culinary Food COGS (+${_net_food_inv_add:,.2f}) to Live MTD Verified COGS (Feeds Live Pilot Ending FC %{_deliv_note}{_ret_note} — leave unchecked for prior-month historical drops)",
                             value=False,
                             key="t7_feed_mtd_cogs_chk",
                         )
@@ -11275,13 +11292,14 @@ with main_work_col:
                         _feed_mtd_cogs_chk = False
                         if _retail_mkt_pretax > 0:
                             st.info(f"☕ **100% Coded Outside Kitchen Food 260** (`650 — Retail / Coffee Shop`: **${_retail_mkt_pretax:,.2f}** pre-tax) — `$0.00` will be added to Kitchen MTD Verified COGS.")
+                    _commit_vendor = str(tx_s.get("vendor") or sel_inv_vendor).strip() or sel_inv_vendor
                     if (stg_bundle["staged_updates"] or stg_bundle["credit_memos_staged"]) and st.button(
                         f"🚀 Commit {len(stg_bundle['staged_updates'])} SKU(s) to Vault & Log Pilot ROI Telemetry",
                         type="secondary", use_container_width=True, disabled=(dup_info["is_duplicate"] and not allow_dup_chk),
                     ):
-                        push_undo(f"Invoice Commit ({sel_inv_vendor} • {len(stg_bundle['staged_updates'])} SKUs)")
+                        push_undo(f"Invoice Commit ({_commit_vendor} • {len(stg_bundle['staged_updates'])} SKUs)")
                         c_res = commit_staged_batch_invoices(
-                            db, staged_updates=stg_bundle["staged_updates"], vendor=sel_inv_vendor,
+                            db, staged_updates=stg_bundle["staged_updates"], vendor=_commit_vendor,
                             credit_memos=stg_bundle["credit_memos_staged"], approve_extreme_swings=bool(approve_swings_chk),
                             po_numbers=po_info["po_numbers"], batch_fingerprint=stg_bundle["batch_fingerprint"],
                             allow_duplicate_override=bool(allow_dup_chk),

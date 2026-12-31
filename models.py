@@ -1265,7 +1265,20 @@ def parse_usf_pack_size(pack_str: str) -> Tuple[str, float, str, str]:
         tot = round(packs * avg_s, 2)
         return s, tot, unit, f"{int(packs)} × {avg_s:g} {unit} (avg) = {tot:g} {unit}"
 
-    # Standard Multi-Pack (including US Foods 6/1L, 12/750ML, 24/12OZ AND Sysco 12-3 LB, 6 X 19 OZ!)
+    # Standalone Produce / Catch-Weight Min-Max Range (e.g., '18-20LB', '22-25LB', '9-12CT', '6-7CT', '8-11 LBA')
+    # Only treat A-B as a min-max range when 0 < A < B and B/A <= 1.65 (so Sysco dash multi-packs like 12-3 LB or 4-10 LB still multiply!)
+    m_prod_rng = re.search(
+        r"(?<!/)\b(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*(LB|LBS|LBA|#|OZ|OZS|CT|EA|EACH|PC)\b",
+        s,
+    )
+    if m_prod_rng:
+        lo_v, hi_v = float(m_prod_rng.group(1)), float(m_prod_rng.group(2))
+        if 0.0 < lo_v < hi_v and (hi_v / lo_v) <= 1.65:
+            unit = normalize_unit(m_prod_rng.group(3))
+            avg_v = round((lo_v + hi_v) / 2.0, 2)
+            return s, avg_v, unit, f"{lo_v:g}–{hi_v:g} {unit} (avg) = {avg_v:g} {unit}"
+
+    # Standard Multi-Pack (including US Foods 6/1L, 12/750ML, 24/12OZ, GoFresh 4/2.5LB, AND Sysco 12-3 LB, 6 X 19 OZ!)
     m = re.search(
         r"(\d+)\s*[/X\-]\s*(\d+(?:\.\d+)?|\.\d+)\s*(LB|LBS|LBA|#|OZ|OZS|FLOZ|FL OZ|ML|L|LT|LTR|LITER|GA|GAL|GALS|QT|QTS|PT|PTS|KG|KGS|G|GM|GR|CT|EA|EACH|PC|PK|BTL)",
         s,
@@ -1281,14 +1294,19 @@ def parse_usf_pack_size(pack_str: str) -> Tuple[str, float, str, str]:
         tot = round(packs * size, 2)
         return s, tot, unit, f"{int(packs)} × {size:g} {unit} = {tot:g} {unit}"
 
-    # Slash-Separated Single/Bulk Pack (e.g., '1/LB', '25/LB', '40/LB', '192/EACH', '1/GA') OR Space-Separated ('25 LB', '750 ML')!
-    m2 = re.search(
+    # Slash-Separated Single/Bulk Pack (e.g., '1/LB', '25/LB', '40/LB') OR Space/Compact ('40LB', '1GAL', '24CT', '750 ML')!
+    # Prioritize weight/volume units (lb, oz, gal, etc.) over count (CT/EA) when both appear (e.g., 'ORANGE 88CT 40LB' -> 40 lb!).
+    m2_matches = list(re.finditer(
         r"(\d+(?:\.\d+)?|\.\d+)\s*(?:[/X\-]\s*)?(LB|LBS|LBA|#|OZ|OZS|FLOZ|FL OZ|ML|L|LT|LTR|LITER|GA|GAL|GALS|QT|QTS|PT|PTS|KG|KGS|G|GM|GR|CT|EA|EACH|PC)\b",
         s,
-    )
-    if m2:
-        val = float(m2.group(1))
-        unit = normalize_unit(m2.group(2))
+    ))
+    if m2_matches:
+        _picked_m2 = next(
+            (mx for mx in m2_matches if normalize_unit(mx.group(2)) != "each"),
+            m2_matches[0],
+        )
+        val = float(_picked_m2.group(1))
+        unit = normalize_unit(_picked_m2.group(2))
         if unit in ["ml", "l"]:
             tot_fl_oz = round(val * UNIT_TO_OZ[unit], 2)
             return s, tot_fl_oz, "fl oz", f"1 × {val:g} {unit.upper()} = {tot_fl_oz:g} fl oz"
@@ -1311,10 +1329,16 @@ def auto_detect_row_pack_size(row: Any, selected_pack_col: str, cols: List[str])
         if expl != "1 each":
             return p_str, qty, unit, expl
 
+    _skip_col_kws = ("sku", "supc", "item code", "product number", "po ", "po#", "invoice", "order", "price", "cost", "total", "amt", "qty", "quantity", "date", "vendor", "purveyor", "cust", "mfr")
     for c in cols:
+        cl = str(c).strip().lower()
+        if any(sk in cl for sk in _skip_col_kws):
+            continue
         cell_val = str(row[c]).strip()
+        if not cell_val or cell_val.lower() == "nan":
+            continue
         if re.search(
-            r"(?:\d+\s*[/X]\s*(?:\d+(?:\.\d+)?|\.\d+|#10)\s*(?:LB|LBS|LBA|#|OZ|OZS|FLOZ|GA|GAL|QT|PT|KG|G|CT|EA|CN|ML|L|LT)|1/[246]\s*BBL|\d+\s*ML)",
+            r"(?:\d+\s*[/X]\s*(?:\d+(?:\.\d+)?|\.\d+|#10)\s*(?:LB|LBS|LBA|#|OZ|OZS|FLOZ|GA|GAL|QT|PT|KG|G|CT|EA|CN|ML|L|LT)|1/[246]\s*BBL|\d+\s*ML|\b\d+(?:\.\d+)?\s*-\s*\d+(?:\.\d+)?\s*(?:LB|LBS|LBA|#|CT|EA|OZ)\b|\b\d+(?:\.\d+)?\s*(?:LB|LBS|LBA|GAL|GA|QT|PT|KG|OZ|FLOZ|CT)\b)",
             cell_val.upper(),
         ):
             p_str, qty, unit, expl = parse_usf_pack_size(cell_val)
@@ -7000,8 +7024,14 @@ def get_invoice_gl_account_options(db_data: Dict[str, Any]) -> Tuple[List[str], 
     return options, lookup
 
 
-def summarize_staged_invoice_gl_allocation(staged_updates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Groups staged invoice dollars cleanly by 2-Tier GL Department + Sub-GL Account."""
+def summarize_staged_invoice_gl_allocation(
+    staged_updates: List[Dict[str, Any]],
+    delivery_fees: Optional[List[Dict[str, Any]]] = None,
+    db_data: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
+    """Groups staged invoice dollars cleanly by 2-Tier GL Department + Sub-GL Account.
+    v1.0.3c: Factors tracked purveyor delivery fees into GL 260 / COGS - Food while keeping
+    delivery fees excluded from Pantry SKUs and visible in the dedicated Delivery Fees KPI & ledger."""
     buckets: Dict[str, Dict[str, Any]] = {}
     for x in (staged_updates or []):
         is_zero_oos = bool(x.get("is_oos") and float(x.get("pct_change", 0.0) or 0.0) == 0.0)
@@ -7032,12 +7062,52 @@ def summarize_staged_invoice_gl_allocation(staged_updates: List[Dict[str, Any]])
                 "pretax_subtotal": 0.0,
                 "est_tax_dollars": 0.0,
                 "total_with_tax": 0.0,
+                "delivery_fees_included": 0.0,
             }
         b = buckets[key]
         b["line_count"] += 1
         b["pretax_subtotal"] = round(b["pretax_subtotal"] + ext, 2)
         b["est_tax_dollars"] = round(b["est_tax_dollars"] + tax_d, 2)
         b["total_with_tax"] = round(b["pretax_subtotal"] + b["est_tax_dollars"], 2)
+
+    deliv_tot = round(sum(float(d.get("amount", 0.0) or 0.0) for d in (delivery_fees or [])), 2)
+    if deliv_tot > 0:
+        food_b = next(
+            (b for b in buckets.values() if str(b.get("gl_dept_code", "")).strip() == "260" and str(b.get("account_type", "")).strip() == "COGS - Food"),
+            None,
+        ) or next(
+            (b for b in buckets.values() if str(b.get("account_type", "")).strip() == "COGS - Food"),
+            None,
+        )
+        if food_b is None:
+            if isinstance(db_data, dict):
+                gl_tbl = normalize_birchstreet_gl_table(db_data.get("settings", {}).get("birchstreet_gl_table"))
+                g_nm, g_cd, g_tp, g_dc, g_dn = resolve_birchstreet_gl_full(gl_tbl, "Produce & Fresh", "Produce", "Delivery")
+            else:
+                g_dc, g_dn, g_cd, g_nm, g_tp = "260", "260 — Food 11", "7100-01", "Food COGS (All Culinary)", "COGS - Food"
+            key = f"{g_dc}::{g_cd}::{g_nm}"
+            food_b = buckets.setdefault(key, {
+                "gl_dept_code": g_dc,
+                "gl_dept_name": g_dn,
+                "gl_code": g_cd,
+                "gl_name": g_nm,
+                "account_type": g_tp,
+                "gl_label": format_gl_account_option_label({
+                    "gl_dept_code": g_dc,
+                    "gl_dept_name": g_dn,
+                    "gl_name": g_nm,
+                    "gl_code": g_cd,
+                }),
+                "line_count": 0,
+                "pretax_subtotal": 0.0,
+                "est_tax_dollars": 0.0,
+                "total_with_tax": 0.0,
+                "delivery_fees_included": 0.0,
+            })
+        food_b["pretax_subtotal"] = round(food_b["pretax_subtotal"] + deliv_tot, 2)
+        food_b["total_with_tax"] = round(food_b["pretax_subtotal"] + food_b["est_tax_dollars"], 2)
+        food_b["delivery_fees_included"] = round(food_b.get("delivery_fees_included", 0.0) + deliv_tot, 2)
+
     return sorted(buckets.values(), key=lambda r: (str(r["gl_dept_code"]), str(r["gl_code"]), str(r["gl_name"])))
 
 
@@ -7108,7 +7178,9 @@ def apply_invoice_gl_overrides_to_stage_bundle(
             p_row["Tax %"] = sr.get("tax_rate_pct", p_row.get("Tax %", 0.0))
             p_row["Est. Tax ($)"] = sr.get("est_tax_dollars", p_row.get("Est. Tax ($)", 0.0))
 
-    gl_breakdown = summarize_staged_invoice_gl_allocation(staged)
+    _df_stg_ov = list(stg_bundle.get("delivery_fees_staged") or [])
+    _df_tot_ov = round(sum(float(d.get("amount", 0.0) or 0.0) for d in _df_stg_ov), 2)
+    gl_breakdown = summarize_staged_invoice_gl_allocation(staged, delivery_fees=_df_stg_ov, db_data=db_data)
     nf_items = [x for x in staged if str(x.get("gl_account_type", "")).startswith("OpEx") or x.get("department") == NON_FOOD_DEPARTMENT]
     cogs_items = [x for x in staged if x not in nf_items]
     food_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in cogs_items), 2)
@@ -7117,7 +7189,7 @@ def apply_invoice_gl_overrides_to_stage_bundle(
         0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
         for x in staged
         if str(x.get("gl_account_type", "")).strip() == "COGS - Food"
-    ), 2)
+    ) + _df_tot_ov, 2)
     retail_sub = round(sum(
         0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
         for x in staged
@@ -7187,7 +7259,18 @@ def stage_batch_invoice_dataframe(
     creep_days = int(s.get("price_creep_window_days", creep_window_days) or 30)
     existing_by_sku = {str(i.get("sku", "")).strip(): i for i in db_data.get("ingredients", [])}
     cols = list(inv_df.columns)
-    qty_ship_cols = [c for c in cols if any(k in str(c).lower() for k in ["ship", "qty", "quantity", "deliv"]) and c != price_col]
+    _explicit_ship_qty_cols = [
+        c for c in cols
+        if any(k in str(c).lower() for k in ["ship", "deliv"])
+        and not any(bk in str(c).lower() for bk in ["unit", "via", "date", "addr", "to"])
+        and c != price_col
+    ]
+    qty_ship_cols = _explicit_ship_qty_cols or [
+        c for c in cols
+        if any(k in str(c).lower() for k in ["ship", "qty", "quantity", "deliv"])
+        and not any(bk in str(c).lower() for bk in ["unit", "via", "date", "addr", "to"])
+        and c != price_col
+    ]
     date_cols = [c for c in cols if any(k in str(c).lower() for k in ["invoice date", "inv date", "delivery date", "date"])]
     vendor_cols = [c for c in cols if str(c).strip().lower() in ("purveyor", "vendor", "distributor")]
     mode_cols = [c for c in cols if str(c).strip().lower() in ("pricing mode", "pricing_mode", "billed mode", "uom mode")]
@@ -7645,7 +7728,16 @@ def stage_batch_invoice_dataframe(
     creep_alerts = [x for x in final_staged if x.get("is_creep_spike")]
     short_oos_alerts = list(short_oos_alerts_map.values())
 
-    top_tax_rates = get_purveyor_tax_rates(db_data, vendor)
+    _eff_vendor = vendor
+    if final_staged:
+        _v_cnts: Dict[str, int] = {}
+        for _xs in final_staged:
+            _vx = str(_xs.get("vendor", "") or "").strip()
+            if _vx:
+                _v_cnts[_vx] = _v_cnts.get(_vx, 0) + 1
+        if _v_cnts:
+            _eff_vendor = sorted(_v_cnts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
+    top_tax_rates = get_purveyor_tax_rates(db_data, _eff_vendor)
     food_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in cogs_staged), 2)
     nf_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in nf_staged), 2)
     food_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else x["est_tax_dollars"] for x in cogs_staged), 2)
@@ -7659,7 +7751,7 @@ def stage_batch_invoice_dataframe(
         final_staged,
         credit_memos=credit_memos_staged,
         po_numbers=po_analysis["po_numbers"],
-        vendor=vendor,
+        vendor=_eff_vendor,
     )
     batch_invoice_numbers = _clean_invoice_gate_tokens(
         ([str(v) for v in work_df[inv_num_cols[0]].tolist()] if inv_num_cols else [])
@@ -7677,17 +7769,19 @@ def stage_batch_invoice_dataframe(
         db_data,
         batch_fingerprint=batch_fp,
         po_numbers=po_analysis["po_numbers"],
-        vendor=vendor,
+        vendor=_eff_vendor,
         invoice_numbers=batch_invoice_numbers,
         order_numbers=batch_order_numbers,
     )
 
-    gl_breakdown_init = summarize_staged_invoice_gl_allocation(final_staged)
+    gl_breakdown_init = summarize_staged_invoice_gl_allocation(
+        final_staged, delivery_fees=delivery_fees_staged, db_data=db_data
+    )
     cul_food_sub = round(sum(
         0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
         for x in final_staged
         if str(x.get("gl_account_type", "")).strip() == "COGS - Food"
-    ), 2)
+    ) + delivery_tot, 2)
     retail_sub = round(sum(
         0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
         for x in final_staged
@@ -7717,7 +7811,7 @@ def stage_batch_invoice_dataframe(
         "creep_window_days": creep_days,
         "gl_spend_breakdown": gl_breakdown_init,
         "tax_summary": {
-            "vendor": vendor,
+            "vendor": _eff_vendor,
             "food_tax_pct": top_tax_rates["food_tax_pct"],
             "non_food_tax_pct": top_tax_rates["non_food_tax_pct"],
             "food_pretax_subtotal": food_pretax_sub,
@@ -7965,7 +8059,7 @@ def commit_staged_batch_invoices(
     if dom_pref and not str(s_ref.get("po_prefix_pattern", "")).strip():
         s_ref["po_prefix_pattern"] = dom_pref
 
-    gl_commit_breakdown = summarize_staged_invoice_gl_allocation(staged_updates or [])
+    gl_commit_breakdown = summarize_staged_invoice_gl_allocation(staged_updates or [], delivery_fees=df_list, db_data=db_data)
     cul_commit_sub = round(sum(float(b["pretax_subtotal"]) for b in gl_commit_breakdown if str(b.get("account_type", "")).strip() == "COGS - Food"), 2)
     retail_commit_sub = round(sum(
         float(b["pretax_subtotal"]) for b in gl_commit_breakdown
@@ -19330,34 +19424,447 @@ def build_outlet_menu_engineering_matrix(db_data: Dict[str, Any], outlet_name: s
     return {"rows": sorted(rows, key=lambda x: (x["Outlet"], -x["Gross Margin ($)"])), "spec_count": len(rows), "avg_cost_pct": round(sum(rw["Cost %"] for rw in rows) / len(rows), 1) if rows else 0.0, "over_budget_count": sum(1 for rw in rows if rw["Margin Status"].startswith("🚨")), "has_pos_pmix": has_pmix}
 
 
-def extract_digital_pdf_invoice_dataframe(pdf_bytes: bytes) -> Any:
+def _normalize_invoice_date_string(raw_dt: str) -> str:
+    """Normalizes common purveyor invoice dates (e.g., 'Dec. 3, 2026', 'Dec 20 2026', '12/03/2026') to YYYY-MM-DD."""
+    s = re.sub(r"\s+", " ", str(raw_dt or "").strip()).replace(".", "")
+    if not s:
+        return ""
+    if re.match(r"^\d{4}-\d{2}-\d{2}$", s[:10]):
+        return s[:10]
+    for fmt in ("%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%B %d %Y", "%m/%d/%Y", "%m/%d/%y", "%m-%d-%Y"):
+        try:
+            return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    return ""
+
+
+def _parse_money_cell_float(raw_v: Any) -> Optional[float]:
+    s = str(raw_v or "").strip()
+    if not s or s.lower() == "nan":
+        return None
+    is_neg = ("-" in s) or (s.startswith("(") and s.endswith(")"))
+    cleaned = re.sub(r"[^0-9.]", "", s)
+    if not cleaned or cleaned.count(".") > 1:
+        return None
+    try:
+        v = float(cleaned)
+        return -v if is_neg else v
+    except ValueError:
+        return None
+
+
+def _detect_purveyor_from_text(blob: str) -> str:
+    low = str(blob or "").lower()
+    if "gofresh" in low or "go fresh" in low:
+        return "GoFresh"
+    if "sysco" in low:
+        return "Sysco"
+    if "us foods" in low or "usfoods" in low:
+        return "US Foods"
+    if "tulsa beef" in low:
+        return "Tulsa Beef"
+    if "southern glazer" in low:
+        return "Southern Glazer's"
+    if "republic national" in low or "rndc" in low:
+        return "RNDC (Republic National)"
+    return ""
+
+
+def _extract_digital_pdf_header_metadata(raw_lines: List[str]) -> Dict[str, str]:
+    """Extracts Invoice #, Order #, PO #, Invoice Date, and Purveyor from digital PDF header text (GoFresh, Sysco, US Foods)."""
+    full_txt = "\n".join(raw_lines or [])
+    meta = {
+        "invoice_number": "",
+        "order_number": "",
+        "po_number": "",
+        "invoice_date": "",
+        "purveyor": _detect_purveyor_from_text(full_txt),
+    }
+    # PO # (e.g., PO664-4194)
+    m_po = re.search(r"\b(PO[A-Z0-9]{0,6}[-_/]\d{2,10})\b", full_txt, re.IGNORECASE)
+    if m_po:
+        meta["po_number"] = m_po.group(1).strip().upper()
+
+    # GoFresh top-right box: "Invoice Date" followed on next line by "02746249 Dec. 3, 2026"
+    m_gf_inv = re.search(
+        r"(?im)^\s*Invoice\s+Date\s*$\s*^\s*([A-Z0-9\-]{5,16})\s+([A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{2,4})",
+        full_txt,
+    )
+    if m_gf_inv:
+        meta["invoice_number"] = m_gf_inv.group(1).strip().upper()
+        meta["invoice_date"] = _normalize_invoice_date_string(m_gf_inv.group(2))
+
+    # GoFresh order strip: "Order no. Order date Cust. no. PO no." followed on next line by "ZG5MWZ Dec. 3, 2026 ... PO664-4194"
+    m_gf_ord = re.search(
+        r"(?im)Order\s+no\..*?PO\s+no\..*?\n\s*([A-Z0-9\-]{4,16})\s+([A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{2,4})",
+        full_txt,
+    )
+    if m_gf_ord:
+        meta["order_number"] = m_gf_ord.group(1).strip().upper()
+        if not meta["invoice_date"]:
+            meta["invoice_date"] = _normalize_invoice_date_string(m_gf_ord.group(2))
+
+    # Generic fallbacks for Invoice #, Order #, Date
+    if not meta["invoice_number"]:
+        m_inv = re.search(r"(?i)Invoice\s*(?:Number|No\.?|#)\s*[:\-]?\s*([A-Z0-9\-]{4,16})\b", full_txt)
+        if m_inv and m_inv.group(1).strip().upper() not in ("DATE", "NUMBER", "TOTAL", "PAGE"):
+            meta["invoice_number"] = m_inv.group(1).strip().upper()
+    if not meta["order_number"]:
+        m_ord = re.search(r"(?i)Order\s*(?:Number|No\.?|#)\s*[:\-]?\s*([A-Z0-9\-]{4,16})\b", full_txt)
+        if m_ord and m_ord.group(1).strip().upper() not in ("DATE", "NUMBER", "QTY", "NO"):
+            meta["order_number"] = m_ord.group(1).strip().upper()
+    if not meta["invoice_date"]:
+        m_dt = re.search(r"\b([A-Za-z]{3,9}\.?\s+\d{1,2},\s+20\d{2}|\d{1,2}/\d{1,2}/20\d{2})\b", full_txt)
+        if m_dt:
+            meta["invoice_date"] = _normalize_invoice_date_string(m_dt.group(1))
+    return meta
+
+
+def parse_sysco_hfp_invoice_rows(raw_rows: List[List[str]]) -> Any:
+    """
+    v1.0.3c Native Sysco Shop `CSV, Import/Export Format` (`H` / `F` / `P`) Parser:
+      - Handles single-order AND multi-order stacked Sysco exports (both `.csv` and `.xlsx`).
+      - Extracts `PO #`, `Order #`, and normalized `Invoice Date` from each `H` header row for the 3-Gate Shield.
+      - Maps `F` columns (`SUPC`, `Case Qty`, `Split Qty`, `Pack/Size`, `Brand`, `Description`, `Per Lb`, `Case $`, `Each $`)
+        and cleanly routes `Case Qty × Case $` vs. `Split Qty × Each $` + `Per Lb` catch-weight flag.
+    """
     import pandas as pd
-    extracted_rows, raw_lines = [], []
+
+    clean_grid = [[str(c or "").strip() for c in rw] for rw in (raw_rows or []) if any(str(c or "").strip() for c in rw)]
+    if not clean_grid:
+        return pd.DataFrame()
+
+    has_f_supc = any(
+        len(rw) >= 5 and rw[0].upper() == "F" and any("supc" in c.lower() for c in rw[1:])
+        for rw in clean_grid
+    )
+    has_h_and_p = any(rw[0].upper() == "H" for rw in clean_grid) and any(rw[0].upper() == "P" for rw in clean_grid)
+    if not (has_f_supc or has_h_and_p):
+        return pd.DataFrame()
+
+    col_idx: Dict[str, int] = {
+        "supc": 1, "case qty": 2, "split qty": 3, "cust #": 4,
+        "pack/size": 5, "brand": 6, "description": 7, "mfr #": 8,
+        "per lb": 9, "case $": 10, "each $": 11,
+    }
+    cur_po, cur_order, cur_date = "", "", ""
+    out_rows: List[Dict[str, Any]] = []
+
+    for rw in clean_grid:
+        tag = rw[0].upper()
+        if tag == "H":
+            cur_po, cur_order, cur_date = "", "", ""
+            # Scan H header cells defensively for PO #, Date, and Order #
+            for ci, val in enumerate(rw[1:], 1):
+                if not val:
+                    continue
+                if not cur_po:
+                    m_po = re.search(r"\b(PO[A-Z0-9]{0,6}[-_/]\d{2,10})\b", val, re.IGNORECASE)
+                    if m_po:
+                        cur_po = m_po.group(1).strip().upper()
+                        continue
+                dt_norm = _normalize_invoice_date_string(val)
+                if dt_norm and not cur_date:
+                    cur_date = dt_norm
+                    continue
+            # Col F (index 5) in Sysco Shop H-row holds Order/Invoice ID (often shown as ######## in Excel)
+            if len(rw) > 5:
+                c5 = rw[5].strip()
+                if c5 and "#" not in c5 and not _normalize_invoice_date_string(c5):
+                    c5_clean = re.sub(r"\.0$", "", c5)
+                    if re.fullmatch(r"[A-Z0-9\-]{5,18}", c5_clean, re.IGNORECASE) and c5_clean.upper() != cur_po:
+                        cur_order = c5_clean.upper()
+            if not cur_order and len(rw) > 1:
+                # Fallback: check for 6-12 digit order/invoice token anywhere in H row (skipping PO, date, dollar totals)
+                for ci, val in enumerate(rw[1:], 1):
+                    v_c = re.sub(r"\.0$", "", val.strip())
+                    if re.fullmatch(r"\d{6,14}", v_c) and v_c != cur_po and ci != 3:
+                        cur_order = v_c
+                        break
+        elif tag == "F":
+            mapped: Dict[str, int] = {}
+            for ci, h_val in enumerate(rw):
+                hl = h_val.strip().lower()
+                if hl:
+                    mapped[hl] = ci
+            if mapped:
+                col_idx.update(mapped)
+        elif tag == "P":
+            def _cell(key_opts: Tuple[str, ...]) -> str:
+                for k in key_opts:
+                    idx_k = col_idx.get(k)
+                    if idx_k is not None and idx_k < len(rw):
+                        return rw[idx_k].strip()
+                return ""
+
+            raw_supc = re.sub(r"\.0$", "", _cell(("supc", "sku", "item #", "item code")))
+            desc = _cell(("description", "item description", "item name"))
+            if not raw_supc or not desc:
+                continue
+            pack_s = _cell(("pack/size", "pack size", "pack"))
+            brand_s = _cell(("brand",))
+            per_lb_flag = _cell(("per lb", "catch weight", "per_lb")).upper() in ("Y", "YES", "TRUE", "1")
+            c_qty = _parse_money_cell_float(_cell(("case qty", "qty", "ship qty"))) or 0.0
+            s_qty = _parse_money_cell_float(_cell(("split qty", "each qty"))) or 0.0
+            c_prc = _parse_money_cell_float(_cell(("case $", "case price", "price")))
+            e_prc = _parse_money_cell_float(_cell(("each $", "each price", "split $")))
+
+            emitted = False
+            if c_qty != 0.0 and c_prc is not None:
+                out_rows.append({
+                    "Invoice #": "",
+                    "Order #": cur_order,
+                    "PO #": cur_po,
+                    "Invoice Date": cur_date,
+                    "Purveyor": "Sysco",
+                    "SKU": raw_supc,
+                    "Item Description": desc,
+                    "Brand": brand_s,
+                    "Pack/Size": pack_s or "1/EA",
+                    "Qty": round(float(c_qty), 2),
+                    "Pricing Mode": "Per LB" if per_lb_flag else "Per Case",
+                    "Invoice Price": round(float(c_prc), 2),
+                })
+                emitted = True
+            if s_qty != 0.0 and (e_prc is not None or c_prc is not None):
+                out_rows.append({
+                    "Invoice #": "",
+                    "Order #": cur_order,
+                    "PO #": cur_po,
+                    "Invoice Date": cur_date,
+                    "Purveyor": "Sysco",
+                    "SKU": raw_supc,
+                    "Item Description": desc,
+                    "Brand": brand_s,
+                    "Pack/Size": pack_s or "1/EA",
+                    "Qty": round(float(s_qty), 2),
+                    "Pricing Mode": "Per Each",
+                    "Invoice Price": round(float(e_prc if e_prc is not None else c_prc), 2),
+                })
+                emitted = True
+            if not emitted:
+                # Both Case Qty & Split Qty are 0 -> preserve as Short/OOS line so PlateSigma alerts the chef!
+                fallback_prc = c_prc if c_prc is not None else (e_prc if e_prc is not None else 0.0)
+                out_rows.append({
+                    "Invoice #": "",
+                    "Order #": cur_order,
+                    "PO #": cur_po,
+                    "Invoice Date": cur_date,
+                    "Purveyor": "Sysco",
+                    "SKU": raw_supc,
+                    "Item Description": desc,
+                    "Brand": brand_s,
+                    "Pack/Size": pack_s or "1/EA",
+                    "Qty": 0.0,
+                    "Pricing Mode": "Per LB" if per_lb_flag else "Per Case",
+                    "Invoice Price": round(float(fallback_prc), 2),
+                })
+
+    return pd.DataFrame(out_rows)
+
+
+def load_invoice_spreadsheet_dataframe(file_bytes: bytes, filename: str = "") -> Tuple[Any, str]:
+    """
+    v1.0.3c Universal CSV / Excel Invoice Loader:
+      - Automatically detects and parses Sysco Shop `H`/`F`/`P` Import/Export files (CSV or Excel)
+        at $0.00 AI token cost with full PO #, Order #, SUPC, Case/Split Qty, and Per-Lb support.
+      - Falls back cleanly to standard pandas `read_csv` / `read_excel` for US Foods, 30-day multi-purveyor CSVs, etc.
+    Returns `(df, parser_notice)`.
+    """
+    import csv
+    import pandas as pd
+
+    fn_l = str(filename or "").lower()
+    if fn_l.endswith(".csv"):
+        raw_txt = ""
+        for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+            try:
+                raw_txt = file_bytes.decode(enc)
+                break
+            except Exception:
+                continue
+        if raw_txt:
+            try:
+                csv_rows = list(csv.reader(io.StringIO(raw_txt)))
+                sysco_df = parse_sysco_hfp_invoice_rows(csv_rows)
+                if not sysco_df.empty:
+                    return sysco_df, "Sysco Shop H/F/P CSV"
+            except Exception:
+                pass
+        return pd.read_csv(io.BytesIO(file_bytes)), ""
+
+    # Excel (.xlsx / .xls)
+    try:
+        raw_xl = pd.read_excel(io.BytesIO(file_bytes), header=None, dtype=str).fillna("")
+        sysco_df = parse_sysco_hfp_invoice_rows(raw_xl.values.tolist())
+        if not sysco_df.empty:
+            return sysco_df, "Sysco Shop H/F/P Excel"
+    except Exception:
+        pass
+    return pd.read_excel(io.BytesIO(file_bytes)), ""
+
+
+def _parse_gofresh_or_tabular_text_lines(raw_lines: List[str], meta: Dict[str, str]) -> List[Dict[str, Any]]:
+    """Parses GoFresh Produce digital invoice lines from selectable PDF text (borderless or boxed)."""
+    # GoFresh layout: Order qty. | Unit | Item code | Item name | Ship qty. | Unit | Price | Line total
+    gf_line_re = re.compile(
+        r"^\s*(\d+(?:\.\d+)?)\s+"
+        r"(CASE|EACH|CS|EA|LB|LBS|BAG|BOX|TRAY|BUNCH|PK|PACK|CT|GAL|PAIL|TUB)\s+"
+        r"([A-Z0-9\-]{3,16})\s+"
+        r"(.+?)\s+"
+        r"(\d+(?:\.\d+)?)\s+"
+        r"(CASE|EACH|CS|EA|LB|LBS|BAG|BOX|TRAY|BUNCH|PK|PACK|CT|GAL|PAIL|TUB)\s+"
+        r"\$?(-?\d{1,5}(?:,\d{3})*\.\d{2})\s+"
+        r"\$?(-?\d{1,5}(?:,\d{3})*\.\d{2})\s*$",
+        re.IGNORECASE,
+    )
+    rows: List[Dict[str, Any]] = []
+    for ln in (raw_lines or []):
+        m = gf_line_re.match(str(ln or "").strip())
+        if not m:
+            continue
+        ord_q = float(m.group(1))
+        item_code = m.group(3).strip()
+        item_name = re.sub(r"\s+", " ", m.group(4)).strip()
+        ship_q = float(m.group(5))
+        ship_u = m.group(6).strip().upper()
+        unit_prc = float(m.group(7).replace(",", ""))
+        line_tot = float(m.group(8).replace(",", ""))
+        rows.append({
+            "Invoice #": meta.get("invoice_number", ""),
+            "Order #": meta.get("order_number", ""),
+            "PO #": meta.get("po_number", ""),
+            "Invoice Date": meta.get("invoice_date", ""),
+            "Purveyor": meta.get("purveyor", "") or "GoFresh",
+            "SKU": item_code,
+            "Item Description": item_name,
+            "Order Qty": ord_q,
+            "Ship Qty": ship_q,
+            "Unit": ship_u,
+            "Pack/Size": "",
+            "Invoice Price": round(unit_prc, 2),
+            "Line Total": round(line_tot, 2),
+        })
+    return rows
+
+
+def extract_digital_pdf_invoice_dataframe(pdf_bytes: bytes) -> Any:
+    """
+    v1.0.3c Hardened Digital PDF Invoice Extractor (GoFresh, Sysco, US Foods digital PDFs):
+      - Extracts header Invoice #, Order #, PO #, Invoice Date, and Purveyor for the 3-Gate Shield & tax matrix.
+      - Un-merges borderless multi-line pdfplumber table cells (such as GoFresh's single outer-border box)
+        and parses GoFresh tabular text lines cleanly.
+      - Deduplicates repeated column names (e.g., dual 'Unit' columns) and strips bottom 'Total' summary rows.
+      - Safety Guard: if 0 valid priced rows are extracted, returns an empty DataFrame so PlateSigma™
+        automatically routes the PDF to SigmaAI™ Vision instead of rendering a silent $0.00 screen!
+    """
+    import pandas as pd
+
+    extracted_rows: List[Dict[str, Any]] = []
+    raw_lines: List[str] = []
     try:
         import pdfplumber
         with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
             for pg in pdf.pages:
+                pg_txt = pg.extract_text() or ""
+                raw_lines.extend(pg_txt.splitlines())
                 for tbl in (pg.extract_tables() or []):
-                    if len(tbl) >= 2:
-                        hdr = [str(c or "").strip() for c in tbl[0]]
-                        if any(any(k in h.lower() for k in ["desc", "item", "price", "amount", "pack", "sku"]) for h in hdr):
-                            for tr in tbl[1:]:
-                                if tr and any(str(x or "").strip() for x in tr):
-                                    extracted_rows.append({(hdr[i] if i < len(hdr) and hdr[i] else f"Col_{i+1}"): str(v or "").strip() for i, v in enumerate(tr)})
-                raw_lines.extend((pg.extract_text() or "").splitlines())
+                    if len(tbl) < 2:
+                        continue
+                    raw_hdr = [re.sub(r"\s+", " ", str(c or "")).strip() for c in tbl[0]]
+                    if not any(any(k in h.lower() for k in ["desc", "item", "price", "amount", "pack", "sku", "code"]) for h in raw_hdr):
+                        continue
+                    # Deduplicate identical headers (e.g., GoFresh has 'Unit' twice)
+                    hdr: List[str] = []
+                    seen_h: Dict[str, int] = {}
+                    for i_h, h_txt in enumerate(raw_hdr):
+                        base_h = h_txt or f"Col_{i_h + 1}"
+                        cnt_h = seen_h.get(base_h.lower(), 0)
+                        seen_h[base_h.lower()] = cnt_h + 1
+                        hdr.append(base_h if cnt_h == 0 else f"{base_h}_{cnt_h + 1}")
+
+                    for tr in tbl[1:]:
+                        if not tr or not any(str(x or "").strip() for x in tr):
+                            continue
+                        cell_strs = [str(v or "").strip() for v in tr]
+                        # Detect borderless multi-line merged row (e.g., GoFresh all 17 rows inside 1 outer box)
+                        split_cells = [[ln.strip() for ln in cs.splitlines() if ln.strip()] for cs in cell_strs]
+                        multi_counts = [len(sc) for sc in split_cells if len(sc) >= 2]
+                        if len(multi_counts) >= 2:
+                            max_n = max(multi_counts)
+                            # Only line-zip if key columns align cleanly; otherwise defer to raw-text GoFresh parser
+                            if all(len(sc) in (0, 1, max_n) for sc in split_cells):
+                                for li in range(max_n):
+                                    row_d = {}
+                                    for ci, sc in enumerate(split_cells):
+                                        col_nm = hdr[ci] if ci < len(hdr) else f"Col_{ci + 1}"
+                                        row_d[col_nm] = sc[li] if li < len(sc) else (sc[0] if len(sc) == 1 else "")
+                                    extracted_rows.append(row_d)
+                                continue
+                            else:
+                                # Wrapped multiline mismatch inside outer box -> let raw-text line parser handle cleanly
+                                continue
+                        extracted_rows.append({
+                            (hdr[i] if i < len(hdr) else f"Col_{i + 1}"): cell_strs[i]
+                            for i in range(len(cell_strs))
+                        })
     except Exception:
-        import pypdf
-        for pg in pypdf.PdfReader(io.BytesIO(pdf_bytes)).pages:
-            raw_lines.extend((pg.extract_text() or "").splitlines())
+        try:
+            import pypdf
+            for pg in pypdf.PdfReader(io.BytesIO(pdf_bytes)).pages:
+                raw_lines.extend((pg.extract_text() or "").splitlines())
+        except Exception:
+            pass
+
+    meta = _extract_digital_pdf_header_metadata(raw_lines)
+
+    # Dedicated GoFresh / 8-column digital text line parser (exact match for GoFresh Produce PDFs!)
+    gf_rows = _parse_gofresh_or_tabular_text_lines(raw_lines, meta)
+    if gf_rows:
+        return pd.DataFrame(gf_rows)
+
     if extracted_rows:
-        df_t = pd.DataFrame(extracted_rows)
-        for c in df_t.columns:
-            if any(k in str(c).lower() for k in ["price", "cost", "ext", "amt", "amount"]):
-                ns = pd.to_numeric(df_t[c].astype(str).str.replace(r"[$,\s]", "", regex=True), errors="coerce")
-                if ns.notna().sum() > 0:
-                    df_t[c] = ns.fillna(0.0)
-        return df_t
-    cur_po, fb = "", []
+        # Filter out bottom Total / Subtotal / Tax summary rows and rows with no parseable price
+        _summary_kws = ("total", "subtotal", "sub total", "tax", "balance due", "amount due", "invoice total")
+        clean_tbl_rows: List[Dict[str, Any]] = []
+        price_like_cols = [
+            k for k in extracted_rows[0].keys()
+            if any(pk in str(k).lower() for pk in ["price", "cost", "ext", "amt", "amount", "total"])
+        ]
+        for rw in extracted_rows:
+            vals_low = [str(v or "").strip().lower() for v in rw.values() if str(v or "").strip()]
+            if not vals_low:
+                continue
+            # Skip summary/total footer rows (e.g., ["total", "$832.85"])
+            if len(vals_low) <= 3 and any(v in _summary_kws for v in vals_low):
+                continue
+            has_valid_price = any(_parse_money_cell_float(rw.get(pc)) is not None for pc in price_like_cols) if price_like_cols else True
+            if not has_valid_price:
+                continue
+            clean_tbl_rows.append(rw)
+
+        if clean_tbl_rows:
+            df_t = pd.DataFrame(clean_tbl_rows)
+            for c in df_t.columns:
+                if any(k in str(c).lower() for k in ["price", "cost", "ext", "amt", "amount", "total"]):
+                    ns = pd.to_numeric(df_t[c].astype(str).str.replace(r"[$,\s]", "", regex=True), errors="coerce")
+                    if ns.notna().sum() > 0:
+                        df_t[c] = ns.fillna(0.0)
+            # Stamp extracted header metadata (Invoice #, Order #, PO #, Invoice Date, Purveyor) if missing
+            if meta["invoice_number"] and not any("invoice" in str(c).lower() and "date" not in str(c).lower() and "price" not in str(c).lower() for c in df_t.columns):
+                df_t.insert(0, "Invoice #", meta["invoice_number"])
+            if meta["order_number"] and not any("order" in str(c).lower() and "qty" not in str(c).lower() and "date" not in str(c).lower() for c in df_t.columns):
+                df_t.insert(0, "Order #", meta["order_number"])
+            if meta["po_number"] and not any(re.search(r"(?i)^po\b|po\s*#|po\s*no", str(c).strip()) for c in df_t.columns):
+                df_t.insert(0, "PO #", meta["po_number"])
+            if meta["invoice_date"] and not any("date" in str(c).lower() for c in df_t.columns):
+                df_t["Invoice Date"] = meta["invoice_date"]
+            if meta["purveyor"] and not any(str(c).strip().lower() in ("purveyor", "vendor", "distributor") for c in df_t.columns):
+                df_t["Purveyor"] = meta["purveyor"]
+            return df_t
+
+    cur_po, fb = meta.get("po_number", ""), []
     line_re = re.compile(r"^\s*([A-Z0-9\-]{3,16})\s+(.+?)\s+(\d+\s*/\s*[0-9A-Z.#\-\s]{1,10}|\d+\s*(?:LB|LBA|CS|CT|GAL|OZ|EA|#10))\s+\$?(\d{1,4}(?:,\d{3})*\.\d{2})\b", re.IGNORECASE)
     for ln in raw_lines:
         m_po = re.search(r"\b(PO\d{2,5}-\d{2,6}|PO#?\s*[A-Z0-9\-]{4,14})\b", ln, re.IGNORECASE)
@@ -19365,7 +19872,17 @@ def extract_digital_pdf_invoice_dataframe(pdf_bytes: bytes) -> Any:
             cur_po = m_po.group(1).replace(" ", "")
         m_l = line_re.search(ln)
         if m_l:
-            fb.append({"PO #": cur_po, "SKU": m_l.group(1).strip(), "Item Description": m_l.group(2).strip(), "Pack/Size": m_l.group(3).strip(), "Invoice Price": float(m_l.group(4).replace(",", ""))})
+            fb.append({
+                "Invoice #": meta.get("invoice_number", ""),
+                "Order #": meta.get("order_number", ""),
+                "PO #": cur_po,
+                "Invoice Date": meta.get("invoice_date", ""),
+                "Purveyor": meta.get("purveyor", ""),
+                "SKU": m_l.group(1).strip(),
+                "Item Description": m_l.group(2).strip(),
+                "Pack/Size": m_l.group(3).strip(),
+                "Invoice Price": float(m_l.group(4).replace(",", "")),
+            })
     return pd.DataFrame(fb) if fb else pd.DataFrame(columns=["PO #", "SKU", "Item Description", "Pack/Size", "Invoice Price"])
 
 
