@@ -6832,38 +6832,90 @@ def compute_invoice_batch_fingerprint(
     return hashlib.sha256(payload_str.encode("utf-8")).hexdigest()[:24]
 
 
+def _clean_invoice_gate_tokens(raw_vals: Optional[List[str]]) -> List[str]:
+    """Normalizes Invoice #, Order #, and PO # tokens while skipping empty or synthetic TICKET-xx placeholders."""
+    out: List[str] = []
+    for rv in (raw_vals or []):
+        tok = str(rv or "").strip().upper()
+        if not tok or tok in ("NAN", "NONE", "NULL", "N/A", "NA", "-", "—"):
+            continue
+        if tok.startswith("TICKET-"):
+            continue
+        if tok not in out:
+            out.append(tok)
+    return out
+
+
 def check_duplicate_invoice_guard(
     db_data: Dict[str, Any],
     batch_fingerprint: str,
     po_numbers: Optional[List[str]] = None,
     vendor: str = "",
+    invoice_numbers: Optional[List[str]] = None,
+    order_numbers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Two-Tier Duplicate-Invoice Guard:
-      1) Checks if any uploaded PO# (`PO123-XXXX`) has already been committed to `committed_invoice_registry`.
-      2) Checks if the exact SHA-256 batch content fingerprint was already committed (protects CSVs without PO#s).
+    3-Gate + Fingerprint Duplicate-Invoice Shield (prevents double-allocating spend to any GL department):
+      Gate 1) Checks Invoice Number(s) (e.g., US Foods `4294326`) against `committed_invoice_registry`.
+      Gate 2) Checks Order Number(s) (e.g., US Foods `342497`) against `committed_invoice_registry`.
+      Gate 3) Checks Hotel PO Number(s) (e.g., `PO664-4157`) against `committed_invoice_registry`.
+      Gate 4) Checks exact SHA-256 batch content fingerprint (protects CSVs/tickets missing header numbers).
     """
     registry = db_data.get("committed_invoice_registry") or []
-    clean_pos = [str(p).strip().upper() for p in (po_numbers or []) if str(p).strip()]
+    clean_invs = _clean_invoice_gate_tokens(invoice_numbers)
+    clean_ords = _clean_invoice_gate_tokens(order_numbers)
+    clean_pos = _clean_invoice_gate_tokens(po_numbers)
+
+    dup_invs: List[str] = []
+    dup_ords: List[str] = []
     dup_pos: List[str] = []
-    fp_hit_entry: Optional[Dict[str, Any]] = None
+    inv_hit_entry: Optional[Dict[str, Any]] = None
+    ord_hit_entry: Optional[Dict[str, Any]] = None
     po_hit_entry: Optional[Dict[str, Any]] = None
+    fp_hit_entry: Optional[Dict[str, Any]] = None
 
     for reg in registry:
-        reg_pos = {str(p).strip().upper() for p in (reg.get("po_numbers") or [])}
-        overlap = [p for p in clean_pos if p in reg_pos]
-        if overlap:
-            for op in overlap:
+        reg_invs = set(_clean_invoice_gate_tokens(
+            list(reg.get("invoice_numbers") or [])
+            + ([reg.get("vendor_invoice_number")] if reg.get("vendor_invoice_number") else [])
+        ))
+        reg_ords = set(_clean_invoice_gate_tokens(reg.get("order_numbers") or []))
+        reg_pos = set(_clean_invoice_gate_tokens(reg.get("po_numbers") or []))
+
+        inv_ov = [x for x in clean_invs if x in reg_invs]
+        if inv_ov:
+            for oi in inv_ov:
+                if oi not in dup_invs:
+                    dup_invs.append(oi)
+            if inv_hit_entry is None:
+                inv_hit_entry = reg
+
+        ord_ov = [x for x in clean_ords if x in reg_ords]
+        if ord_ov:
+            for oo in ord_ov:
+                if oo not in dup_ords:
+                    dup_ords.append(oo)
+            if ord_hit_entry is None:
+                ord_hit_entry = reg
+
+        po_ov = [p for p in clean_pos if p in reg_pos]
+        if po_ov:
+            for op in po_ov:
                 if op not in dup_pos:
                     dup_pos.append(op)
             if po_hit_entry is None:
                 po_hit_entry = reg
+
         if batch_fingerprint and reg.get("fingerprint") == batch_fingerprint and fp_hit_entry is None:
             fp_hit_entry = reg
 
-    is_dup = bool(dup_pos) or (fp_hit_entry is not None)
-    prior_ref = po_hit_entry or fp_hit_entry
+    is_dup = bool(dup_invs) or bool(dup_ords) or bool(dup_pos) or (fp_hit_entry is not None)
+    prior_ref = inv_hit_entry or ord_hit_entry or po_hit_entry or fp_hit_entry
     reason_parts = []
+    if dup_invs:
+        reason_parts.append(f"Invoice # already committed: {', '.join(dup_invs)}")
+    if dup_ords:
+        reason_parts.append(f"Order # already committed: {', '.join(dup_ords)}")
     if dup_pos:
         reason_parts.append(f"PO# already committed: {', '.join(dup_pos)}")
     if fp_hit_entry is not None:
@@ -6871,6 +6923,8 @@ def check_duplicate_invoice_guard(
 
     return {
         "is_duplicate": is_dup,
+        "duplicate_invoice_numbers": dup_invs,
+        "duplicate_order_numbers": dup_ords,
         "duplicate_pos": dup_pos,
         "is_fingerprint_duplicate": fp_hit_entry is not None,
         "prior_commit_entry": prior_ref,
@@ -6911,6 +6965,198 @@ def summarize_delivery_fees_by_purveyor(db_data: Dict[str, Any]) -> List[Dict[st
     return rows
 
 
+def format_gl_account_option_label(gl_row: Dict[str, Any]) -> str:
+    """Formats a 2-Tier Hotel GL row for clear Invoice Scanner coding dropdowns."""
+    dept_n = str(gl_row.get("gl_dept_name") or "").strip()
+    dept_c = str(gl_row.get("gl_dept_code") or "").strip()
+    if not dept_n and dept_c:
+        dept_n = dept_c
+    gl_nm = str(gl_row.get("gl_name") or gl_row.get("gl_class") or "Food COGS").strip()
+    gl_cd = str(gl_row.get("gl_code") or "").strip()
+    prefix = f"{dept_n} | " if dept_n else ""
+    return f"{prefix}{gl_nm} ({gl_cd})" if gl_cd else f"{prefix}{gl_nm}"
+
+
+def get_invoice_gl_account_options(db_data: Dict[str, Any]) -> Tuple[List[str], Dict[str, Dict[str, str]]]:
+    """Returns sorted 2-Tier GL dropdown labels and a label -> full GL metadata map."""
+    s = (db_data or {}).get("settings") or {}
+    gl_rows = normalize_birchstreet_gl_table(s.get("birchstreet_gl_table") or s.get("birchstreet_gl_map"))
+    options: List[str] = []
+    lookup: Dict[str, Dict[str, str]] = {}
+    for r in gl_rows:
+        lbl = format_gl_account_option_label(r)
+        if lbl in lookup:
+            lbl = f"{lbl} [{r.get('gl_id', '')}]"
+        options.append(lbl)
+        lookup[lbl] = {
+            "gl_id": str(r.get("gl_id", "")),
+            "gl_dept_code": str(r.get("gl_dept_code", "260")),
+            "gl_dept_name": str(r.get("gl_dept_name", "260 — Food 11")),
+            "gl_name": str(r.get("gl_name", "")),
+            "gl_code": str(r.get("gl_code", "")),
+            "account_type": str(r.get("account_type", "COGS - Food")),
+            "gl_label": lbl,
+        }
+    return options, lookup
+
+
+def summarize_staged_invoice_gl_allocation(staged_updates: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Groups staged invoice dollars cleanly by 2-Tier GL Department + Sub-GL Account."""
+    buckets: Dict[str, Dict[str, Any]] = {}
+    for x in (staged_updates or []):
+        is_zero_oos = bool(x.get("is_oos") and float(x.get("pct_change", 0.0) or 0.0) == 0.0)
+        ext = 0.0 if is_zero_oos else float(x.get("line_extended_total", x.get("price", 0.0)) or 0.0)
+        tax_d = 0.0 if is_zero_oos else float(x.get("est_tax_dollars", 0.0) or 0.0)
+        g_dc = str(x.get("gl_dept_code", "") or "").strip()
+        g_dn = str(x.get("gl_dept_name", "") or "").strip()
+        g_cd = str(x.get("gl_code", "") or "").strip()
+        g_nm = str(x.get("gl_class", "") or "").strip()
+        g_tp = str(x.get("gl_account_type", "") or "").strip()
+        if not g_dc:
+            g_dc, g_dn = infer_gl_dept_from_code(g_cd, g_nm, g_tp)
+        key = f"{g_dc}::{g_cd}::{g_nm}"
+        if key not in buckets:
+            buckets[key] = {
+                "gl_dept_code": g_dc,
+                "gl_dept_name": g_dn,
+                "gl_code": g_cd,
+                "gl_name": g_nm,
+                "account_type": g_tp,
+                "gl_label": format_gl_account_option_label({
+                    "gl_dept_code": g_dc,
+                    "gl_dept_name": g_dn,
+                    "gl_name": g_nm,
+                    "gl_code": g_cd,
+                }),
+                "line_count": 0,
+                "pretax_subtotal": 0.0,
+                "est_tax_dollars": 0.0,
+                "total_with_tax": 0.0,
+            }
+        b = buckets[key]
+        b["line_count"] += 1
+        b["pretax_subtotal"] = round(b["pretax_subtotal"] + ext, 2)
+        b["est_tax_dollars"] = round(b["est_tax_dollars"] + tax_d, 2)
+        b["total_with_tax"] = round(b["pretax_subtotal"] + b["est_tax_dollars"], 2)
+    return sorted(buckets.values(), key=lambda r: (str(r["gl_dept_code"]), str(r["gl_code"]), str(r["gl_name"])))
+
+
+def apply_invoice_gl_overrides_to_stage_bundle(
+    db_data: Dict[str, Any],
+    stg_bundle: Dict[str, Any],
+    gl_overrides_by_sku: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    """
+    Applies per-SKU or bulk multi-line GL coding overrides (e.g., routing Made Market / Coffee Shop lines
+    to `650 — Retail | Cost of Food RS (65006072500.000)` while keeping kitchen items on `260 — Food 11`)
+    and recalculates the GL Spend Allocation Breakdown + Culinary vs. Retail vs. OS&E subtotals live.
+    """
+    if not isinstance(stg_bundle, dict):
+        return stg_bundle
+    ov_map = {str(k).strip(): str(v).strip() for k, v in (gl_overrides_by_sku or {}).items() if str(k).strip() and str(v).strip()}
+    _, gl_lookup = get_invoice_gl_account_options(db_data)
+    by_code = {v["gl_code"]: v for v in gl_lookup.values() if v.get("gl_code")}
+    by_name = {v["gl_name"].lower(): v for v in gl_lookup.values() if v.get("gl_name")}
+
+    def _resolve_target(raw_choice: str) -> Optional[Dict[str, str]]:
+        if raw_choice in gl_lookup:
+            return gl_lookup[raw_choice]
+        if raw_choice in by_code:
+            return by_code[raw_choice]
+        if raw_choice.lower() in by_name:
+            return by_name[raw_choice.lower()]
+        m_cd = re.search(r"\(([^()]+)\)\s*$", raw_choice)
+        if m_cd and m_cd.group(1).strip() in by_code:
+            return by_code[m_cd.group(1).strip()]
+        return None
+
+    staged = [dict(x) for x in (stg_bundle.get("staged_updates") or [])]
+    preview = [dict(x) for x in (stg_bundle.get("preview_rows") or [])]
+
+    for s_row in staged:
+        sk = str(s_row.get("sku", "")).strip()
+        if sk in ov_map:
+            picked = _resolve_target(ov_map[sk])
+            if picked is not None:
+                s_row["gl_dept_code"] = picked["gl_dept_code"]
+                s_row["gl_dept_name"] = picked["gl_dept_name"]
+                s_row["gl_class"] = picked["gl_name"]
+                s_row["gl_code"] = picked["gl_code"]
+                s_row["gl_account_type"] = picked["account_type"]
+                s_row["gl_label"] = picked["gl_label"]
+                s_row["custom_gl_class"] = picked["gl_name"]
+                s_row["custom_gl_override"] = picked["gl_code"]
+                v_rates = get_purveyor_tax_rates(db_data, s_row.get("vendor") or stg_bundle.get("tax_summary", {}).get("vendor", "US Foods"))
+                is_opex = str(picked["account_type"]).startswith("OpEx") or s_row.get("department") == NON_FOOD_DEPARTMENT
+                new_tax_pct = float(v_rates["non_food_tax_pct"] if is_opex else v_rates["food_tax_pct"])
+                is_zero_oos = bool(s_row.get("is_oos") and float(s_row.get("pct_change", 0.0) or 0.0) == 0.0)
+                ext_v = 0.0 if is_zero_oos else float(s_row.get("line_extended_total", s_row.get("price", 0.0)) or 0.0)
+                s_row["tax_rate_pct"] = new_tax_pct
+                s_row["est_tax_dollars"] = round(ext_v * (new_tax_pct / 100.0), 2)
+
+    staged_by_sku = {str(x.get("sku", "")).strip(): x for x in staged}
+    for p_row in preview:
+        act = str(p_row.get("Action", ""))
+        if act.startswith(("💳", "🚚")):
+            continue
+        sk = str(p_row.get("SKU", "")).strip()
+        if sk in staged_by_sku:
+            sr = staged_by_sku[sk]
+            p_row["GL Account"] = sr.get("gl_label") or format_gl_account_option_label(sr)
+            p_row["BirchStreet GL"] = sr.get("gl_code", "")
+            p_row["P&L Bucket"] = sr.get("gl_account_type", "")
+            p_row["Tax %"] = sr.get("tax_rate_pct", p_row.get("Tax %", 0.0))
+            p_row["Est. Tax ($)"] = sr.get("est_tax_dollars", p_row.get("Est. Tax ($)", 0.0))
+
+    gl_breakdown = summarize_staged_invoice_gl_allocation(staged)
+    nf_items = [x for x in staged if str(x.get("gl_account_type", "")).startswith("OpEx") or x.get("department") == NON_FOOD_DEPARTMENT]
+    cogs_items = [x for x in staged if x not in nf_items]
+    food_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in cogs_items), 2)
+    nf_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in nf_items), 2)
+    cul_food_sub = round(sum(
+        0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
+        for x in staged
+        if str(x.get("gl_account_type", "")).strip() == "COGS - Food"
+    ), 2)
+    retail_sub = round(sum(
+        0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
+        for x in staged
+        if str(x.get("gl_dept_code", "")).strip() == "650" or "retail" in str(x.get("gl_account_type", "")).lower() or "sundry" in str(x.get("gl_account_type", "")).lower()
+    ), 2)
+    bev_sub = round(sum(
+        0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
+        for x in staged
+        if str(x.get("gl_account_type", "")).strip() == "COGS - Beverage"
+    ), 2)
+    food_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("est_tax_dollars", 0.0)) for x in cogs_items), 2)
+    nf_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("est_tax_dollars", 0.0)) for x in nf_items), 2)
+    credit_tot = float((stg_bundle.get("tax_summary") or {}).get("credit_memos_total", 0.0) or 0.0)
+    delivery_tot = float((stg_bundle.get("tax_summary") or {}).get("delivery_fees_total", 0.0) or 0.0)
+    total_tax = round(food_tax_tot + nf_tax_tot, 2)
+    est_grand = round(food_pretax_sub + nf_pretax_sub + total_tax + delivery_tot - credit_tot, 2)
+
+    out_bundle = dict(stg_bundle)
+    out_bundle["staged_updates"] = staged
+    out_bundle["preview_rows"] = preview
+    out_bundle["cogs_staged"] = cogs_items
+    out_bundle["nf_staged"] = nf_items
+    out_bundle["gl_spend_breakdown"] = gl_breakdown
+    tx_out = dict(stg_bundle.get("tax_summary") or {})
+    tx_out.update({
+        "food_pretax_subtotal": food_pretax_sub,
+        "culinary_food_pretax_subtotal": cul_food_sub,
+        "retail_market_pretax_subtotal": retail_sub,
+        "beverage_pretax_subtotal": bev_sub,
+        "non_food_pretax_subtotal": nf_pretax_sub,
+        "food_tax_dollars": food_tax_tot,
+        "non_food_tax_dollars": nf_tax_tot,
+        "total_tax_dollars": total_tax,
+        "estimated_invoice_total_with_tax": est_grand,
+    })
+    out_bundle["tax_summary"] = tx_out
+    return out_bundle
+
+
 def stage_batch_invoice_dataframe(
     db_data: Dict[str, Any],
     inv_df: Any,
@@ -6945,6 +7191,8 @@ def stage_batch_invoice_dataframe(
     date_cols = [c for c in cols if any(k in str(c).lower() for k in ["invoice date", "inv date", "delivery date", "date"])]
     vendor_cols = [c for c in cols if str(c).strip().lower() in ("purveyor", "vendor", "distributor")]
     mode_cols = [c for c in cols if str(c).strip().lower() in ("pricing mode", "pricing_mode", "billed mode", "uom mode")]
+    inv_num_cols = [c for c in cols if str(c).strip().lower() in ("invoice #", "invoice number", "invoice_number", "invoice no", "inv #", "inv no")]
+    ord_num_cols = [c for c in cols if str(c).strip().lower() in ("order #", "order number", "order_number", "order no", "ord #", "ord no")]
 
     work_df = inv_df.dropna(how="all").copy()
     po_analysis = extract_and_analyze_batch_po_numbers(
@@ -7241,10 +7489,28 @@ def stage_batch_invoice_dataframe(
             if dept.startswith("Bar:") and fam not in ["Beer - Domestic Case", "Beer - Craft / Import Case", "Hard Seltzer & RTD", "Club Soda, Tonic & Ginger Beer"]
             else get_standard_culinary_yield(raw_desc, dept, fam, spec)
         )
-        gl_cls_i, gl_cd_i, gl_tp_i = resolve_birchstreet_gl(
-            {"name": raw_desc, "vendor": row_vendor, "pack_size_str": ps, "department": dept, "canonical_family": fam},
+        ex_ing_for_gl = existing_by_sku.get(raw_sku) or {}
+        gl_probe_ing = {
+            "name": raw_desc,
+            "vendor": row_vendor,
+            "pack_size_str": ps,
+            "department": dept,
+            "canonical_family": fam,
+        }
+        if ex_ing_for_gl.get("custom_gl_class"):
+            gl_probe_ing["custom_gl_class"] = ex_ing_for_gl["custom_gl_class"]
+        if ex_ing_for_gl.get("custom_gl_override"):
+            gl_probe_ing["custom_gl_override"] = ex_ing_for_gl["custom_gl_override"]
+        full_gl_i = resolve_birchstreet_gl_full(
+            gl_probe_ing,
             s.get("birchstreet_gl_table") or s.get("birchstreet_gl_map"),
         )
+        gl_dept_c_i = full_gl_i["gl_dept_code"]
+        gl_dept_n_i = full_gl_i["gl_dept_name"]
+        gl_cls_i = full_gl_i["gl_name"]
+        gl_cd_i = full_gl_i["gl_code"]
+        gl_tp_i = full_gl_i["account_type"]
+        gl_label_i = format_gl_account_option_label(full_gl_i)
 
         # If a brand-new SKU was held by >=75% UOM swing on week 4 after week 1 loaded its real case price, preserve week 1's safe case price for commit!
         safe_baseline_price = float(batch_tracker[raw_sku]["latest_good_price"]) if raw_sku in batch_tracker else round(old_p, 2)
@@ -7255,6 +7521,7 @@ def stage_batch_invoice_dataframe(
             "SKU": raw_sku,
             "Item": raw_desc,
             "Purveyor": row_vendor,
+            "GL Account": gl_label_i,
             "BirchStreet GL": gl_cd_i,
             "P&L Bucket": gl_tp_i,
             "Department": dept,
@@ -7303,9 +7570,16 @@ def stage_batch_invoice_dataframe(
             "is_oos": is_oos,
             "yield_pct": def_yield,
             "spike_alert_pct": thresh,
+            "invoice_number": (str(r[inv_num_cols[0]]).strip() if inv_num_cols else ""),
+            "order_number": (str(r[ord_num_cols[0]]).strip() if ord_num_cols else ""),
+            "gl_dept_code": gl_dept_c_i,
+            "gl_dept_name": gl_dept_n_i,
             "gl_class": gl_cls_i,
             "gl_code": gl_cd_i,
             "gl_account_type": gl_tp_i,
+            "gl_label": gl_label_i,
+            "custom_gl_class": str(ex_ing_for_gl.get("custom_gl_class", "") or "").strip(),
+            "custom_gl_override": str(ex_ing_for_gl.get("custom_gl_override", "") or "").strip(),
             "sku_status": status_badge,
             "is_new": raw_sku not in existing_by_sku,
         }
@@ -7387,17 +7661,50 @@ def stage_batch_invoice_dataframe(
         po_numbers=po_analysis["po_numbers"],
         vendor=vendor,
     )
+    batch_invoice_numbers = _clean_invoice_gate_tokens(
+        ([str(v) for v in work_df[inv_num_cols[0]].tolist()] if inv_num_cols else [])
+        + [x.get("invoice_number", "") for x in final_staged]
+    )
+    # Exclude tokens that are identical to a PO# so Gate 1 stays distinct from Gate 3
+    po_set_u = {str(p).strip().upper() for p in (po_analysis.get("po_numbers") or [])}
+    batch_invoice_numbers = [iv for iv in batch_invoice_numbers if iv not in po_set_u]
+    batch_order_numbers = _clean_invoice_gate_tokens(
+        ([str(v) for v in work_df[ord_num_cols[0]].tolist()] if ord_num_cols else [])
+        + [x.get("order_number", "") for x in final_staged]
+    )
+
     dup_check = check_duplicate_invoice_guard(
         db_data,
         batch_fingerprint=batch_fp,
         po_numbers=po_analysis["po_numbers"],
         vendor=vendor,
+        invoice_numbers=batch_invoice_numbers,
+        order_numbers=batch_order_numbers,
     )
+
+    gl_breakdown_init = summarize_staged_invoice_gl_allocation(final_staged)
+    cul_food_sub = round(sum(
+        0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
+        for x in final_staged
+        if str(x.get("gl_account_type", "")).strip() == "COGS - Food"
+    ), 2)
+    retail_sub = round(sum(
+        0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
+        for x in final_staged
+        if str(x.get("gl_dept_code", "")).strip() == "650" or "retail" in str(x.get("gl_account_type", "")).lower() or "sundry" in str(x.get("gl_account_type", "")).lower()
+    ), 2)
+    bev_sub = round(sum(
+        0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
+        for x in final_staged
+        if str(x.get("gl_account_type", "")).strip() == "COGS - Beverage"
+    ), 2)
 
     return {
         "staged_updates": final_staged,
         "preview_rows": final_preview,
         "po_analysis": po_analysis,
+        "invoice_numbers": batch_invoice_numbers,
+        "order_numbers": batch_order_numbers,
         "batch_fingerprint": batch_fp,
         "duplicate_check": dup_check,
         "cogs_staged": cogs_staged,
@@ -7408,11 +7715,15 @@ def stage_batch_invoice_dataframe(
         "short_oos_alerts": short_oos_alerts,
         "creep_alerts": creep_alerts,
         "creep_window_days": creep_days,
+        "gl_spend_breakdown": gl_breakdown_init,
         "tax_summary": {
             "vendor": vendor,
             "food_tax_pct": top_tax_rates["food_tax_pct"],
             "non_food_tax_pct": top_tax_rates["non_food_tax_pct"],
             "food_pretax_subtotal": food_pretax_sub,
+            "culinary_food_pretax_subtotal": cul_food_sub,
+            "retail_market_pretax_subtotal": retail_sub,
+            "beverage_pretax_subtotal": bev_sub,
             "non_food_pretax_subtotal": nf_pretax_sub,
             "food_tax_dollars": food_tax_tot,
             "non_food_tax_dollars": nf_tax_tot,
@@ -7435,6 +7746,8 @@ def commit_staged_batch_invoices(
     batch_fingerprint: str = "",
     allow_duplicate_override: bool = False,
     delivery_fees: Optional[List[Dict[str, Any]]] = None,
+    invoice_numbers: Optional[List[str]] = None,
+    order_numbers: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Commits staged invoice SKUs to `db_data`, protects against unapproved >=75% UOM/Case-vs-Bottle swings
@@ -7450,8 +7763,22 @@ def commit_staged_batch_invoices(
     eff_fp = batch_fingerprint or compute_invoice_batch_fingerprint(
         staged_updates, credit_memos=credit_memos, po_numbers=inferred_pos, vendor=vendor
     )
+    inferred_invs = _clean_invoice_gate_tokens(
+        list(invoice_numbers or [])
+        + [x.get("invoice_number", "") for x in (staged_updates or [])]
+    )
+    inferred_invs = [iv for iv in inferred_invs if iv not in set(inferred_pos)]
+    inferred_ords = _clean_invoice_gate_tokens(
+        list(order_numbers or [])
+        + [x.get("order_number", "") for x in (staged_updates or [])]
+    )
     dup_guard = check_duplicate_invoice_guard(
-        db_data, batch_fingerprint=eff_fp, po_numbers=inferred_pos, vendor=vendor
+        db_data,
+        batch_fingerprint=eff_fp,
+        po_numbers=inferred_pos,
+        vendor=vendor,
+        invoice_numbers=inferred_invs,
+        order_numbers=inferred_ords,
     )
     if dup_guard["is_duplicate"] and not allow_duplicate_override:
         return {
@@ -7530,6 +7857,16 @@ def commit_staged_batch_invoices(
                 target["pack_size_str"] = stg["pack_size_str"]
                 target["pack_qty"] = stg["pack_qty"]
                 target["pack_unit"] = stg["pack_unit"]
+            if stg.get("gl_code"):
+                target["gl_dept_code"] = stg.get("gl_dept_code") or target.get("gl_dept_code", "")
+                target["gl_dept_name"] = stg.get("gl_dept_name") or target.get("gl_dept_name", "")
+                target["gl_class"] = stg.get("gl_class") or target.get("gl_class", "")
+                target["gl_code"] = stg["gl_code"]
+                target["gl_account_type"] = stg.get("gl_account_type") or target.get("gl_account_type", "")
+            if stg.get("custom_gl_class"):
+                target["custom_gl_class"] = stg["custom_gl_class"]
+            if stg.get("custom_gl_override"):
+                target["custom_gl_override"] = stg["custom_gl_override"]
         else:
             new_cnt += 1
             commit_price = stg["price"]
@@ -7565,9 +7902,13 @@ def commit_staged_batch_invoices(
                 "pack_unit": stg["pack_unit"],
                 "yield_pct": stg["yield_pct"],
                 "spike_alert_pct": stg["spike_alert_pct"],
+                "gl_dept_code": stg.get("gl_dept_code", ""),
+                "gl_dept_name": stg.get("gl_dept_name", ""),
                 "gl_class": stg["gl_class"],
                 "gl_code": stg["gl_code"],
                 "gl_account_type": stg["gl_account_type"],
+                "custom_gl_class": stg.get("custom_gl_class", ""),
+                "custom_gl_override": stg.get("custom_gl_override", ""),
                 "sku_status": stg["sku_status"],
                 "is_archived": False,
             }
@@ -7624,17 +7965,48 @@ def commit_staged_batch_invoices(
     if dom_pref and not str(s_ref.get("po_prefix_pattern", "")).strip():
         s_ref["po_prefix_pattern"] = dom_pref
 
+    gl_commit_breakdown = summarize_staged_invoice_gl_allocation(staged_updates or [])
+    cul_commit_sub = round(sum(float(b["pretax_subtotal"]) for b in gl_commit_breakdown if str(b.get("account_type", "")).strip() == "COGS - Food"), 2)
+    retail_commit_sub = round(sum(
+        float(b["pretax_subtotal"]) for b in gl_commit_breakdown
+        if str(b.get("gl_dept_code", "")).strip() == "650" or "retail" in str(b.get("account_type", "")).lower() or "sundry" in str(b.get("account_type", "")).lower()
+    ), 2)
+    commit_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     db_data.setdefault("committed_invoice_registry", []).insert(0, {
-        "committed_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "committed_at": commit_ts,
         "commit_date": today_s,
         "vendor": vendor,
+        "invoice_numbers": inferred_invs,
+        "order_numbers": inferred_ords,
         "po_numbers": inferred_pos,
         "po_prefix": dom_pref,
         "fingerprint": eff_fp,
         "sku_count": len(staged_updates or []),
-        "total_pretax_dollars": round(sum(float(x.get("price", 0.0) or 0.0) for x in (staged_updates or [])), 2),
+        "total_pretax_dollars": round(sum(float(x.get("line_extended_total", x.get("price", 0.0)) or 0.0) for x in (staged_updates or [])), 2),
+        "gl_spend_breakdown": gl_commit_breakdown,
     })
     db_data["committed_invoice_registry"] = db_data["committed_invoice_registry"][:250]
+
+    for gb in gl_commit_breakdown:
+        db_data.setdefault("gl_invoice_spend_ledger", []).insert(0, {
+            "committed_at": commit_ts,
+            "commit_date": today_s,
+            "vendor": vendor,
+            "invoice_numbers": ", ".join(inferred_invs),
+            "order_numbers": ", ".join(inferred_ords),
+            "po_numbers": ", ".join(inferred_pos),
+            "gl_dept_code": gb["gl_dept_code"],
+            "gl_dept_name": gb["gl_dept_name"],
+            "gl_code": gb["gl_code"],
+            "gl_name": gb["gl_name"],
+            "account_type": gb["account_type"],
+            "line_count": gb["line_count"],
+            "pretax_subtotal": gb["pretax_subtotal"],
+            "est_tax_dollars": gb["est_tax_dollars"],
+            "total_with_tax": gb["total_with_tax"],
+        })
+    if "gl_invoice_spend_ledger" in db_data:
+        db_data["gl_invoice_spend_ledger"] = db_data["gl_invoice_spend_ledger"][:1000]
 
     rec_summary = auto_reconcile_missing_skus_with_vault(db_data)
     compute_live_q_factor_indices(db_data)
@@ -7651,6 +8023,11 @@ def commit_staged_batch_invoices(
         "delivery_fee_dollars": deliv_fee_tot,
         "spike_dollars_caught": round(spike_dollars_caught, 2),
         "ose_quarantined_dollars": round(ose_quarantined_dollars, 2),
+        "gl_spend_breakdown": gl_commit_breakdown,
+        "culinary_food_pretax_subtotal": cul_commit_sub,
+        "retail_market_pretax_subtotal": retail_commit_sub,
+        "committed_invoice_numbers": inferred_invs,
+        "committed_order_numbers": inferred_ords,
         "auto_linked": rec_summary["auto_linked"],
         "paused_generic": rec_summary["paused_generic"],
         "committed_po_numbers": inferred_pos,
@@ -18280,7 +18657,7 @@ def parse_sigma_ai_invoice_json_to_df(
             return
         if not isinstance(obj, dict):
             return
-        for mk in ("invoice_number", "invoice_no", "ticket_number", "po_number", "po", "handwritten_po", "invoice_date", "date", "notes"):
+        for mk in ("invoice_number", "invoice_no", "ticket_number", "order_number", "order_no", "po_number", "po", "handwritten_po", "invoice_date", "date", "notes"):
             if obj.get(mk):
                 p_meta[mk] = str(obj.get(mk)).strip()
 
@@ -18334,6 +18711,7 @@ def parse_sigma_ai_invoice_json_to_df(
             or sl in ("none", "null", "n/a", "na", "-", "—", "unknown", "blank")
             or su.startswith(("AI-LINE-", "LINE-", "ITEM-", "SKU-"))
             or "printed vendor" in sl
+            or "product number" in sl
         )
 
     clean_rows: List[Dict[str, Any]] = []
@@ -18355,14 +18733,20 @@ def parse_sigma_ai_invoice_json_to_df(
         canon_key, clean_desc = ("", raw_desc) if is_deliv else normalize_butcher_shorthand_identity(raw_desc, vendor=vendor)
 
         printed_sk = _clean_sku_tok(
-            r.get("sku")
-            or r.get("product_number")
+            r.get("product_number")
+            or r.get("PRODUCT NUMBER")
             or r.get("product_num")
+            or r.get("sku")
+            or r.get("product_id")
+            or r.get("prod_num")
             or r.get("item_number")
             or r.get("item_num")
             or r.get("item_code")
             or r.get("product_code")
+            or r.get("part_number")
+            or r.get("supplier_item")
             or r.get("vendor_sku")
+            or r.get("material_number")
             or r.get("supc")
             or ""
         )
@@ -18382,12 +18766,16 @@ def parse_sigma_ai_invoice_json_to_df(
             sk = printed_sk
             if canon_key and canon_key not in canon_to_sku:
                 canon_to_sku[canon_key] = sk
-        elif matched_valid:
+        elif matched_valid and (is_meat_v or not matched_is_synth):
             sk = matched_sk
             if canon_key and canon_key not in canon_to_sku:
                 canon_to_sku[canon_key] = sk
         elif printed_valid:
             sk = printed_sk
+            if canon_key and canon_key not in canon_to_sku:
+                canon_to_sku[canon_key] = sk
+        elif matched_valid:
+            sk = matched_sk
             if canon_key and canon_key not in canon_to_sku:
                 canon_to_sku[canon_key] = sk
         elif canon_key and canon_key in canon_to_sku:
@@ -18416,6 +18804,9 @@ def parse_sigma_ai_invoice_json_to_df(
             prc_v = round(line_tot / max(0.01, qty_v), 2)
 
         inv_tag = str(r.get("invoice_number") or meta.get("invoice_number") or meta.get("invoice_no") or meta.get("ticket_number") or "").strip()
+        ord_tag = str(r.get("order_number") or meta.get("order_number") or meta.get("order_no") or "").strip()
+        if ord_tag.lower() in ("none", "null", "n/a", "na", "-"):
+            ord_tag = ""
         po_cand = str(r.get("po_number") or r.get("handwritten_po") or meta.get("po_number") or meta.get("handwritten_po") or meta.get("po") or "").strip()
         # Fallback regex hunt for handwritten PO numbers like PO664-1234 anywhere in metadata/notes
         if not po_cand or po_cand.lower() in ("none", "null", "n/a", "-"):
@@ -18428,6 +18819,7 @@ def parse_sigma_ai_invoice_json_to_df(
 
         clean_rows.append({
             "Invoice #": inv_tag or po_cand or f"TICKET-{idx_i:02d}",
+            "Order #": ord_tag,
             "PO #": po_cand,
             "SKU": sk,
             "Item Description": clean_desc if (canon_key and not is_deliv and (is_meat_v or not printed_valid)) else raw_desc,
@@ -18436,6 +18828,121 @@ def parse_sigma_ai_invoice_json_to_df(
             "Invoice Price": round(prc_v, 2),
         })
     return pd.DataFrame(clean_rows)
+
+
+def _extract_pdf_text_lines_for_sku_rescue(file_bytes: bytes) -> List[str]:
+    """Fast local selectable-text extractor for digital distributor PDFs (zero API cost)."""
+    if not file_bytes or not file_bytes[:16].lstrip().startswith(b"%PDF"):
+        return []
+    lines: List[str] = []
+    try:
+        import pdfplumber
+        with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+            for pg in pdf.pages:
+                txt = pg.extract_text() or ""
+                if txt:
+                    lines.extend(ln.strip() for ln in txt.splitlines() if ln.strip())
+    except Exception:
+        try:
+            import pypdf
+            for pg in pypdf.PdfReader(io.BytesIO(file_bytes)).pages:
+                txt = pg.extract_text() or ""
+                if txt:
+                    lines.extend(ln.strip() for ln in txt.splitlines() if ln.strip())
+        except Exception:
+            return []
+    return lines
+
+
+def _rescue_printed_skus_from_pdf_text(
+    df_out: Any,
+    pdf_lines: List[str],
+    vendor: str = "",
+) -> Tuple[Any, int]:
+    """
+    Post-Vision local rescue for broadline distributor PDFs (US Foods `PRODUCT NUMBER`, Sysco SUPC, GoFresh):
+    If SigmaAI™ Vision left a row with a synthetic fallback SKU (e.g. `USF-101`), cross-check the
+    PDF's raw selectable text lines for the exact printed 4-to-9 digit product code next to that item,
+    and also backfill printed `INVOICE NUMBER` / `ORDER NUMBER` if Vision left them blank!
+    """
+    if df_out is None or getattr(df_out, "empty", True) or not pdf_lines:
+        return df_out, 0
+    v_low = str(vendor or "").strip().lower()
+    if any(k in v_low for k in ("beef", "meat", "butcher")):
+        return df_out, 0
+    v_pref = get_vendor_sku_prefix(vendor)
+    synth_pat = re.compile(rf"^{re.escape(v_pref)}-\d+$", re.IGNORECASE)
+
+    norm_lines = [(ln, re.sub(r"[^a-z0-9]+", " ", ln.lower()).strip()) for ln in pdf_lines]
+    rescued = 0
+    df_copy = df_out.copy()
+
+    # Optional local rescue of US Foods header INVOICE NUMBER & ORDER NUMBER if blank
+    hdr_blob = "\n".join(pdf_lines[:35])
+    if "Order #" in df_copy.columns and all(not str(x or "").strip() for x in df_copy["Order #"]):
+        m_ord = re.search(r"ORDER\s+NUMBER[:\s\n]+(\d{4,10})", hdr_blob, flags=re.IGNORECASE)
+        if m_ord:
+            df_copy["Order #"] = m_ord.group(1).strip()
+
+    def _find_sku_token_in_line(raw_line: str, desc_pos_hint: int = -1) -> str:
+        scrub = re.sub(r"\bPO\s*\d{2,5}\s*[-_/]\s*\d{2,8}\b", " ", raw_line, flags=re.IGNORECASE)
+        scrub = re.sub(r"\b\d{1,2}[/-]\d{1,2}[/-]\d{2,4}\b", " ", scrub)
+        scrub = re.sub(r"\$?\d{1,5}(?:,\d{3})*\.\d{2,4}\b", " ", scrub)
+        scrub = re.sub(r"\b\d+\s*/\s*\d+(?:\.\d+)?\b", " ", scrub)
+        cands = []
+        for m in re.finditer(r"(?<![A-Za-z0-9./-])(\d{4,9})(?![A-Za-z0-9./-])", scrub):
+            tok = m.group(1)
+            if len(tok) == 4 and 2020 <= int(tok) <= 2035:
+                continue
+            if tok.startswith("00000"):
+                continue
+            cands.append((m.start(), tok))
+        if not cands:
+            return ""
+        if desc_pos_hint > 0:
+            before = [c for c in cands if c[0] < desc_pos_hint]
+            if before:
+                return before[-1][1]
+        return cands[0][1]
+
+    for row_i, row in df_copy.iterrows():
+        cur_sk = str(row.get("SKU", "")).strip()
+        if not synth_pat.match(cur_sk):
+            continue
+        desc = str(row.get("Item Description", "")).strip()
+        desc_norm = re.sub(r"[^a-z0-9]+", " ", desc.lower()).strip()
+        if not desc_norm:
+            continue
+        tokens = [t for t in desc_norm.split() if len(t) >= 3][:6]
+        if not tokens:
+            continue
+        head_sub = " ".join(tokens[:3])
+        best_idx = -1
+        best_score = 0.0
+        for li, (raw_ln, n_ln) in enumerate(norm_lines):
+            if head_sub and len(head_sub) >= 8 and head_sub in n_ln:
+                best_idx = li
+                best_score = 2.0
+                break
+            hit_cnt = sum(1 for t in tokens if t in n_ln)
+            sc = hit_cnt / max(1, len(tokens))
+            if hit_cnt >= 2 and sc >= 0.6 and sc > best_score:
+                best_score = sc
+                best_idx = li
+        if best_idx < 0:
+            continue
+        matched_raw = norm_lines[best_idx][0]
+        pos_hint = matched_raw.lower().find(tokens[0])
+        found_sk = _find_sku_token_in_line(matched_raw, desc_pos_hint=pos_hint)
+        if not found_sk and best_idx > 0:
+            prev_raw = norm_lines[best_idx - 1][0]
+            if len(prev_raw) <= 45:
+                found_sk = _find_sku_token_in_line(prev_raw)
+        if found_sk:
+            df_copy.at[row_i, "SKU"] = found_sk
+            rescued += 1
+
+    return df_copy, rescued
 
 
 def extract_vision_invoice_dataframe(
@@ -18480,32 +18987,39 @@ def extract_vision_invoice_dataframe(
         mime_t = "image/jpeg"
 
     v_low = str(vendor or "").strip().lower()
+    is_meat_v = any(k in v_low for k in ("beef", "meat", "butcher"))
+    v_pref_loc = get_vendor_sku_prefix(vendor)
+    synth_ctx_pat = re.compile(rf"^{re.escape(v_pref_loc)}-\d+$", re.IGNORECASE)
     v_skus = [
         f"{i.get('sku')} | {i.get('name')} ({i.get('pack_size_str', '')})"
         for i in db_data.get("ingredients", [])
         if not bool(i.get("is_archived", False))
         and (not v_low or v_low in str(i.get("vendor", "")).lower())
+        and (is_meat_v or not synth_ctx_pat.match(str(i.get("sku", "")).strip()))
     ][:60]
     sku_ctx = (
         "\n".join(v_skus)
         if v_skus
-        else "(No existing vendor SKUs in Pantry yet — extract every printed purveyor Product # / Item # / SKU verbatim into `sku`; ONLY leave `sku` blank if the document has no printed SKU column, such as handwritten butcher tickets.)"
+        else "(No existing vendor SKUs in Pantry yet — extract every printed `PRODUCT NUMBER` / `Product #` / `Item #` / `SUPC` / `SKU` verbatim into `sku`; ONLY leave `sku` blank if the document genuinely has NO printed product number column, such as handwritten local butcher tickets.)"
     )
+
+    pdf_text_lines = _extract_pdf_text_lines_for_sku_rescue(file_bytes) if mime_t == "application/pdf" else []
+    pdf_text_preview = "\n".join(pdf_text_lines[:30])[:1800] if pdf_text_lines else ""
 
     po_pref_hint = str((db_data.get("settings") or {}).get("po_prefix_pattern") or "PO664-").strip()
     prompt_inv = (
         f"You are an expert hotel purchasing clerk reading a purveyor invoice or handwritten meat ticket PDF/photo (Purveyor: {vendor or 'Unknown'}).\n"
         "IMPORTANT: This file may contain MULTIPLE separate invoices across multiple pages. Read EVERY SINGLE PAGE and extract EVERY billable line item from ALL invoices!\n"
         "Return strict JSON matching this exact schema:\n"
-        '{"invoices": [{"invoice_number": "...", "po_number": "...", "items": [{"sku": "printed vendor Product # / Item # / SKU (or empty string ONLY if none printed)", "matched_sku": "", "item_description": "...", "pack_size": "e.g. 2/10 LB or 1/LB", "qty": 1.0, "unit_price": 0.00, "line_total": 0.00}]}]}\n'
+        '{"invoices": [{"invoice_number": "...", "order_number": "...", "po_number": "...", "items": [{"sku": "exact printed PRODUCT NUMBER / Item # / SUPC / SKU (empty string ONLY if none printed)", "matched_sku": "", "item_description": "...", "pack_size": "e.g. 2/10 LB or 24/5 OZ", "qty": 1.0, "unit_price": 0.00, "line_total": 0.00}]}]}\n'
         "Rules:\n"
-        "- PRINTED PURVEYOR SKU / PRODUCT NUMBER (CRITICAL): Whenever the invoice prints a Product #, Item #, Material #, SUPC, or SKU column (for example US Foods 4-8 digit item numbers like '877506', '1298496', '11197', Sysco SUPC codes, or GoFresh/beverage SKUs), you MUST extract that exact printed code verbatim into `sku` (preserving exact digits/letters; NEVER invent prefixes like 'USF-' or 'AI-LINE-'). ONLY leave `sku` as empty string `\"\"` if the ticket genuinely has NO printed SKU/item code (such as handwritten local butcher tickets like Tulsa Beef).\n"
-        f"- PO NUMBER: Capture the printed or handwritten hotel PO number on EACH invoice page (typically formatted like `{po_pref_hint}xxxx`, e.g., `PO664-4175`). Put that exact PO number in `po_number` for that invoice!\n"
+        "- PRINTED PRODUCT NUMBER / PURVEYOR SKU (CRITICAL): On US Foods invoices this column is explicitly labeled `PRODUCT NUMBER` (immediately left of `DESCRIPTION`, containing 5–8 digit numbers like '760900', '1285548', '1298496', '5753850'). On Sysco/other invoices it may be labeled `SUPC`, `Product #`, `Item #`, `Item Code`, `Material #`, or `SKU`. You MUST copy that exact printed code verbatim into `sku` for EVERY line item (NEVER invent prefixes like 'USF-' or 'AI-LINE-'). ONLY leave `sku` as empty string `\"\"` if the document genuinely has NO printed product/item number column (such as handwritten Tulsa Beef butcher tickets).\n"
+        f"- 3-GATE INVOICE HEADERS (CRITICAL): Capture ALL THREE unique header numbers on EACH invoice when present: (1) `invoice_number` from `INVOICE NUMBER` (e.g., '4294326'), (2) `order_number` from `ORDER NUMBER` (e.g., '342497'), and (3) `po_number` from `PURCHASE ORDER #` or a handwritten pen PO# in the margins (typically `{po_pref_hint}xxxx`, e.g., `PO664-4157`).\n"
+        "- For broadline distributor invoices (US Foods, Sysco, GoFresh), read shipped quantity (`SHP`) into `qty`, exact `PACK SIZE` (e.g., '5 LB', '24/5 OZ', '2/10 LB', '6/#10 CN') into `pack_size`, `UNIT PRICE` into `unit_price`, `EXTENDED PRICE` into `line_total`, and verbatim `DESCRIPTION` into `item_description`.\n"
         "- For catch-weight meat tickets (e.g., '42.5# PSMO @ 14.95'), set qty=42.5, pack_size='1/LB', unit_price=14.95, line_total=635.38.\n"
-        "- For broadline distributor invoices (US Foods, Sysco, GoFresh), preserve the exact printed `pack_size` (e.g., '2/10 LB', '24/5 OZ', '6/#10 CN') and printed `item_description`.\n"
         "- Butcher shorthand (handwritten meat tickets only): '8 oz rnd', '8z rnd', '8 rnd', '8 oz rounds', or 'patties' mean Beef Burger Patties 8 oz (80/20); 'cho' = Choice; 'lipon' = Lip-On Ribeye.\n"
         "- All numeric fields (`qty`, `unit_price`, `line_total`) MUST be plain numbers (no $ signs or units).\n"
-        "- EXISTING PANTRY MATCH: If the invoice has NO printed SKU (e.g., handwritten meat ticket) and clearly matches one of the hotel's existing Pantry SKUs below, put that exact SKU in `matched_sku`. If the invoice ALREADY has a printed purveyor SKU, ALWAYS keep that exact printed code in `sku` and never overwrite a printed purveyor SKU with a synthetic placeholder like 'USF-101' or 'AI-LINE-01'.\n"
+        "- EXISTING PANTRY MATCH: If the invoice has NO printed SKU (e.g., handwritten meat ticket) and clearly matches one of the hotel's existing Pantry SKUs below, put that exact SKU in `matched_sku`. If the invoice ALREADY has a printed `PRODUCT NUMBER` / SKU, ALWAYS keep that exact printed code in `sku` and never overwrite it with a synthetic placeholder like 'USF-101'.\n"
         f"Existing {vendor or 'Hotel'} Pantry SKUs:\n{sku_ctx}"
     )
 
@@ -18514,9 +19028,12 @@ def extract_vision_invoice_dataframe(
         file_bytes, mime_t, prompt_inv, resolved_key, model_id=model_id, expect_json=True, thinking_budget=tb_cap
     )
     if not ok_ai:
-        return {"ok": False, "df": pd.DataFrame(), "engine": "SigmaAI™ Vision", "reason": f"SigmaAI™ Invoice OCR error: {used_m}", "raw_preview": ""}
+        return {"ok": False, "df": pd.DataFrame(), "engine": "SigmaAI™ Vision", "reason": f"SigmaAI™ Invoice OCR error: {used_m}", "raw_preview": "", "pdf_text_preview": pdf_text_preview, "rescued_sku_count": 0}
 
     df_out = parse_sigma_ai_invoice_json_to_df(out_json, db_data=db_data, vendor=vendor)
+    rescued_skus = 0
+    if not df_out.empty and pdf_text_lines:
+        df_out, rescued_skus = _rescue_printed_skus_from_pdf_text(df_out, pdf_text_lines, vendor=vendor)
     if df_out.empty:
         return {
             "ok": False,
@@ -18524,14 +19041,19 @@ def extract_vision_invoice_dataframe(
             "engine": f"SigmaAI™ Vision ({used_m})",
             "reason": "SigmaAI™ read the document but found 0 billable line items.",
             "raw_preview": str(out_json or "")[:1200],
+            "pdf_text_preview": pdf_text_preview,
+            "rescued_sku_count": 0,
         }
     inv_cnt = df_out["Invoice #"].nunique() if "Invoice #" in df_out.columns else 1
+    rescue_tag = f" • {rescued_skus} SKU(s) PDF-verified" if rescued_skus > 0 else ""
     return {
         "ok": True,
         "df": df_out,
-        "engine": f"SigmaAI™ Vision ({used_m} • {inv_cnt} ticket(s))",
+        "engine": f"SigmaAI™ Vision ({used_m} • {inv_cnt} ticket(s){rescue_tag})",
         "reason": "",
         "raw_preview": str(out_json or "")[:1200],
+        "pdf_text_preview": pdf_text_preview,
+        "rescued_sku_count": rescued_skus,
     }
 
 

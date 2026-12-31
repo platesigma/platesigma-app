@@ -217,6 +217,8 @@ from models import (
     get_effective_line_prep_yield_pct,
     infer_gl_dept_from_code,
     resolve_birchstreet_gl_full,
+    get_invoice_gl_account_options,
+    apply_invoice_gl_overrides_to_stage_bundle,
     restamp_all_vault_skus_with_gl_table,
     apply_doubletree_downtown_gl_preset,
     apply_standard_usali_gl_preset,
@@ -11025,7 +11027,7 @@ with main_work_col:
                     if fn_l.endswith(".csv"):
                         frames.append(pd.read_csv(io.BytesIO(f_bytes)))
                     elif fn_l.endswith((".png", ".jpg", ".jpeg", ".webp")):
-                        _ck = f"{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
+                        _ck = f"v103b::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
                         if _ck not in _ai_inv_cache:
                             with st.spinner(f"🤖 SigmaAI™ Vision reading handwritten ticket '{uf.name}'..."):
                                 _ai_inv_cache[_ck] = extract_vision_invoice_dataframe(
@@ -11043,7 +11045,7 @@ with main_work_col:
                             frames.append(_dig_df)
                         else:
                             # Scanned paper PDF (e.g., handwritten Tulsa Beef scanner email!) -> auto-route to SigmaAI™ Vision!
-                            _ck = f"{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
+                            _ck = f"v103b::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
                             if _ck not in _ai_inv_cache:
                                 with st.spinner(f"🤖 Scanned PDF detected — SigmaAI™ Vision reading '{uf.name}'..."):
                                     _ai_inv_cache[_ck] = extract_vision_invoice_dataframe(
@@ -11058,7 +11060,21 @@ with main_work_col:
                     else:
                         frames.append(pd.read_excel(io.BytesIO(f_bytes)))
                 if _ai_inv_notices:
-                    st.success("🤖 **SigmaAI™ Vision Auto-Extracted:** " + "  •  ".join(_ai_inv_notices))
+                    _ok_c1, _ok_c2 = st.columns([3.3, 1.0], gap="small", vertical_alignment="center")
+                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3b):** " + "  •  ".join(_ai_inv_notices))
+                    if _ok_c2.button("🔄 Re-Scan PDF", use_container_width=True, key="btn_t7_rescan_ai_ok"):
+                        st.session_state["_sigma_ai_inv_cache"] = {}
+                        st.rerun()
+                    _ok_raw_dbg = next((v.get("raw_preview") for v in reversed(list(_ai_inv_cache.values())) if isinstance(v, dict) and v.get("raw_preview")), "")
+                    _ok_pdf_dbg = next((v.get("pdf_text_preview") for v in reversed(list(_ai_inv_cache.values())) if isinstance(v, dict) and v.get("pdf_text_preview")), "")
+                    if _ok_raw_dbg or _ok_pdf_dbg:
+                        with st.expander("🔍 Diagnostic: Raw SigmaAI™ JSON & PDF Text (SKU Inspector)", expanded=False):
+                            if _ok_pdf_dbg:
+                                st.caption("Raw selectable PDF text (first 30 lines — confirms printed PRODUCT NUMBER / INVOICE NUMBER / ORDER NUMBER):")
+                                st.code(_ok_pdf_dbg, language="text")
+                            if _ok_raw_dbg:
+                                st.caption("Raw SigmaAI™ JSON preview:")
+                                st.code(_ok_raw_dbg, language="json")
                 if _ai_inv_errors:
                     for _aerr in _ai_inv_errors:
                         st.info(f"🤖 {_aerr}")
@@ -11078,7 +11094,7 @@ with main_work_col:
                     cols = list(inv_df.columns)
                     po_opts_c = ["(Auto-Detect PO#)", "(None)"] + cols
                     po_idx_def = next((i + 2 for i, cl in enumerate(cols) if re.search(r"(?i)(?:^|\b)(?:po\s*#|po\s*no\.?|po\s*number|po_number|purchase\s*order)(?:\b|$)|^po$", str(cl).strip())), 0)
-                    sku_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["sku", "item #", "item no", "product #"])), 0)
+                    sku_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["sku", "product number", "product #", "prod #", "item #", "item no", "supc"])), 0)
                     desc_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["desc", "item description", "product name", "name"]) and i != sku_idx_def), min(1, len(cols) - 1))
                     pack_idx_def = next((i + 1 for i, cl in enumerate(cols) if "pack" in str(cl).lower() or "size" in str(cl).lower()), 0)
                     prc_idx_def = next((i for i, cl in enumerate(cols) if any(k in str(cl).lower() for k in ["invoice price", "price", "cost", "amt"]) and "mode" not in str(cl).lower()), len(cols) - 1)
@@ -11094,15 +11110,43 @@ with main_work_col:
                         pack_col=pack_c, price_col=prc_c, bar_pour_yield=float(bar_pour_yield),
                         prices_include_tax=bool(prices_inc_tax_chk), po_col=po_c,
                     )
+                    _gl_opts_inv, _gl_lookup_inv = get_invoice_gl_account_options(db)
+                    _gl_batch_sig = f"{stg_bundle['batch_fingerprint']}::{len(stg_bundle['staged_updates'])}"
+                    _gl_ov_store = st.session_state.setdefault("_t7_gl_overrides", {})
+                    _cur_gl_ov = _gl_ov_store.setdefault(_gl_batch_sig, {})
+                    _gl_ed_rev = int(st.session_state.get("_t7_gl_editor_rev", 0))
+                    if _cur_gl_ov:
+                        stg_bundle = apply_invoice_gl_overrides_to_stage_bundle(db, stg_bundle, _cur_gl_ov)
+
                     tx_s = stg_bundle["tax_summary"]
                     _deliv_fees_stg = stg_bundle.get("delivery_fees_staged") or []
                     _deliv_fees_tot = float(tx_s.get("delivery_fees_total", 0.0) or 0.0)
+                    _retail_sub_top = float(tx_s.get("retail_market_pretax_subtotal", 0.0) or 0.0)
+                    _cul_sub_top = float(tx_s.get("culinary_food_pretax_subtotal", tx_s.get("food_pretax_subtotal", 0.0)) or 0.0)
+                    _food_bar_sub_cap = (
+                        f"Culinary: ${_cul_sub_top:,.2f} • Retail 650: ${_retail_sub_top:,.2f}"
+                        if _retail_sub_top > 0
+                        else f"Food Tax ({tx_s['food_tax_pct']:.3f}%): ${tx_s['food_tax_dollars']:,.2f}"
+                    )
                     tx1, tx2, tx3, tx4, tx5 = st.columns(5)
-                    ps_metric(tx1, "Food/Bar Pre-Tax Subtotal", f"${tx_s['food_pretax_subtotal']:,.2f}", f"Food Tax ({tx_s['food_tax_pct']:.3f}%): ${tx_s['food_tax_dollars']:,.2f}")
+                    ps_metric(tx1, "Food/Retail Pre-Tax", f"${tx_s['food_pretax_subtotal']:,.2f}", _food_bar_sub_cap)
                     ps_metric(tx2, "Non-Food OS&E Subtotal", f"${tx_s['non_food_pretax_subtotal']:,.2f}", f"OS&E Tax ({tx_s['non_food_tax_pct']:.3f}%): ${tx_s['non_food_tax_dollars']:,.2f}")
                     ps_metric(tx3, "🚚 Delivery Fees", f"${_deliv_fees_tot:,.2f}", f"{len(_deliv_fees_stg)} Fee Line(s) • Excluded from SKUs")
                     ps_metric(tx4, "Credit Memos", f"-${tx_s['credit_memos_total']:,.2f}", f"{len(stg_bundle['credit_memos_staged'])} Credit Line(s)")
                     ps_metric(tx5, "Est. Invoice Total", f"${tx_s['estimated_invoice_total_with_tax']:,.2f}", f"Tax: ${tx_s['total_tax_dollars']:,.2f} + Deliv: ${_deliv_fees_tot:,.2f}")
+
+                    po_info = stg_bundle["po_analysis"]
+                    _inv_nums_stg = stg_bundle.get("invoice_numbers") or []
+                    _ord_nums_stg = stg_bundle.get("order_numbers") or []
+                    _gate_chips = []
+                    if _inv_nums_stg:
+                        _gate_chips.append(f"Invoice #: `{', '.join(_inv_nums_stg)}`")
+                    if _ord_nums_stg:
+                        _gate_chips.append(f"Order #: `{', '.join(_ord_nums_stg)}`")
+                    if po_info.get("po_numbers"):
+                        _gate_chips.append(f"PO #: `{', '.join(po_info['po_numbers'])}`")
+                    if _gate_chips:
+                        st.caption("🛡️ **3-Gate Duplicate Shield Active:** " + "  •  ".join(_gate_chips))
 
                     approve_swings_chk = False
                     if stg_bundle["swing_warnings"]:
@@ -11110,20 +11154,127 @@ with main_work_col:
                         st.error(f"🛑 **≥75% Swing Shield Triggered:** `{sw_names}` — Held unless approved below!")
                         approve_swings_chk = st.checkbox("⚠️ Override & Approve ≥75% Unit-Price Swings on Commit", value=False, key="t7_ovr_swing_chk")
 
-                    po_info = stg_bundle["po_analysis"]
                     dup_info = stg_bundle["duplicate_check"]
                     allow_dup_chk = False
                     if dup_info["is_duplicate"]:
-                        st.error(f"🛑 **Duplicate-Invoice Shield Triggered — Commit Blocked:** {dup_info['reason']}")
+                        st.error(f"🛑 **3-Gate Duplicate-Invoice Shield Triggered — Commit Blocked:** {dup_info['reason']}")
                         allow_dup_chk = st.checkbox("⚠️ Override Duplicate Guard & Force Re-Commit Anyway", value=False, key="t7_ovr_dup_chk")
 
-                    st.dataframe(pd.DataFrame(stg_bundle["preview_rows"]), use_container_width=True, hide_index=True)
-                    _net_food_inv_add = round(max(0.0, float(tx_s.get("food_pretax_subtotal", 0.0) or 0.0) - float(tx_s.get("credit_memos_total", 0.0) or 0.0)), 2)
-                    _feed_mtd_cogs_chk = st.checkbox(
-                        f"📈 Add Net Food Subtotal (+${_net_food_inv_add:,.2f}) to Live MTD Verified COGS (Feeds Live Pilot Ending FC % — leave unchecked for prior-month historical drops)",
-                        value=False,
-                        key="t7_feed_mtd_cogs_chk",
-                    ) if _net_food_inv_add > 0 else False
+                    # Interactive Staging & BirchStreet GL Coding Table (Multi-Line Checkboxes + Inline GL Dropdown)
+                    _prev_df_raw = pd.DataFrame(stg_bundle["preview_rows"])
+                    if not _prev_df_raw.empty:
+                        if "GL Account" not in _prev_df_raw.columns:
+                            _prev_df_raw["GL Account"] = _prev_df_raw.get("BirchStreet GL", "")
+                        _prev_df_edit = _prev_df_raw.copy()
+                        _prev_df_edit.insert(0, "Select", False)
+                        _pref_order = ["Select", "Action", "PO #", "SKU", "Item", "GL Account", "Qty", "New ($)", "Ext. Total ($)", "Purveyor", "BirchStreet GL", "P&L Bucket"]
+                        _ordered_cols = [c for c in _pref_order if c in _prev_df_edit.columns] + [c for c in _prev_df_edit.columns if c not in _pref_order]
+                        _prev_df_edit = _prev_df_edit[_ordered_cols]
+                        _locked_cols = [c for c in _prev_df_edit.columns if c not in ("Select", "GL Account")]
+                        _ed_prev_df = st.data_editor(
+                            _prev_df_edit,
+                            use_container_width=True,
+                            hide_index=True,
+                            disabled=_locked_cols,
+                            column_config={
+                                "Select": st.column_config.CheckboxColumn("☑", help="Check multiple lines to bulk-assign a BirchStreet GL below", width="small"),
+                                "GL Account": st.column_config.SelectboxColumn("GL Account (Editable)", options=_gl_opts_inv, width="large", help="Pick any 2-Tier Hotel GL (e.g., 650 — Retail vs 260 — Food 11)"),
+                            },
+                            key=f"t7_gl_stage_editor_{_gl_batch_sig[:18]}_{_gl_ed_rev}",
+                        )
+                        _inline_changed = False
+                        _staged_gl_cur = {str(x["sku"]).strip(): str(x.get("gl_label", "")) for x in stg_bundle["staged_updates"]}
+                        _checked_skus: List[str] = []
+                        for _, _er in _ed_prev_df.iterrows():
+                            _act_s = str(_er.get("Action", ""))
+                            if _act_s.startswith(("💳", "🚚")):
+                                continue
+                            _sk_e = str(_er.get("SKU", "")).strip()
+                            if bool(_er.get("Select", False)) and _sk_e:
+                                _checked_skus.append(_sk_e)
+                            _picked_lbl = str(_er.get("GL Account", "")).strip()
+                            if _sk_e and _picked_lbl and _picked_lbl != _staged_gl_cur.get(_sk_e, ""):
+                                _cur_gl_ov[_sk_e] = _picked_lbl
+                                _inline_changed = True
+                        if _inline_changed:
+                            stg_bundle = apply_invoice_gl_overrides_to_stage_bundle(db, stg_bundle, _cur_gl_ov)
+                            tx_s = stg_bundle["tax_summary"]
+
+                        # Bulk GL Coder Bar (Whole Invoice OR Multi-Line Checked Bulk Assign)
+                        _def_bulk_idx = next((i for i, o in enumerate(_gl_opts_inv) if "650" in o and "Food RS" in o), 0)
+                        gl_b1, gl_b2, gl_b3, gl_b4 = st.columns([2.35, 1.15, 1.25, 0.85], gap="small", vertical_alignment="bottom")
+                        _bulk_gl_choice = gl_b1.selectbox(
+                            "🏷️ Bulk BirchStreet GL Coder (Code Selected Lines or Entire Invoice):",
+                            _gl_opts_inv,
+                            index=_def_bulk_idx,
+                            key=f"t7_bulk_gl_sel_{_gl_batch_sig[:18]}",
+                        )
+                        if gl_b2.button(
+                            f"✅ Code Checked ({len(_checked_skus)})",
+                            use_container_width=True,
+                            disabled=(len(_checked_skus) == 0),
+                            key="btn_t7_gl_code_checked",
+                        ):
+                            for _csk in _checked_skus:
+                                _cur_gl_ov[_csk] = _bulk_gl_choice
+                            st.session_state["_t7_gl_editor_rev"] = _gl_ed_rev + 1
+                            st.rerun()
+                        if gl_b3.button(
+                            f"🏷️ Code Entire Invoice ({len(stg_bundle['staged_updates'])})",
+                            use_container_width=True,
+                            disabled=(len(stg_bundle["staged_updates"]) == 0),
+                            key="btn_t7_gl_code_all",
+                        ):
+                            for _sr_all in stg_bundle["staged_updates"]:
+                                _cur_gl_ov[str(_sr_all["sku"]).strip()] = _bulk_gl_choice
+                            st.session_state["_t7_gl_editor_rev"] = _gl_ed_rev + 1
+                            st.rerun()
+                        if gl_b4.button(
+                            "↺ Reset GLs",
+                            use_container_width=True,
+                            disabled=(len(_cur_gl_ov) == 0),
+                            key="btn_t7_gl_reset_all",
+                        ):
+                            _cur_gl_ov.clear()
+                            st.session_state["_t7_gl_editor_rev"] = _gl_ed_rev + 1
+                            st.rerun()
+
+                        # Live Pre-Commit GL Cost Allocation Summary
+                        _gl_alloc_rows = stg_bundle.get("gl_spend_breakdown") or []
+                        if _gl_alloc_rows:
+                            st.caption("🏦 **Pre-Commit GL Cost Allocation** *(Saved to each SKU so future invoices auto-remember your coding!)*")
+                            st.dataframe(
+                                pd.DataFrame([
+                                    {
+                                        "GL Department": r["gl_dept_name"],
+                                        "Sub-GL Account": r["gl_name"],
+                                        "BirchStreet GL": r["gl_code"],
+                                        "P&L Bucket": r["account_type"],
+                                        "Lines": r["line_count"],
+                                        "Pre-Tax ($)": round(float(r["pretax_subtotal"]), 2),
+                                        "Est. Tax ($)": round(float(r["est_tax_dollars"]), 2),
+                                        "Est. Total ($)": round(float(r["total_with_tax"]), 2),
+                                    }
+                                    for r in _gl_alloc_rows
+                                ]),
+                                use_container_width=True,
+                                hide_index=True,
+                            )
+
+                    _cul_food_pretax = float(tx_s.get("culinary_food_pretax_subtotal", tx_s.get("food_pretax_subtotal", 0.0)) or 0.0)
+                    _retail_mkt_pretax = float(tx_s.get("retail_market_pretax_subtotal", 0.0) or 0.0)
+                    _net_food_inv_add = round(max(0.0, _cul_food_pretax - float(tx_s.get("credit_memos_total", 0.0) or 0.0)), 2)
+                    if _net_food_inv_add > 0:
+                        _ret_note = f" • Excludes ${_retail_mkt_pretax:,.2f} coded to Retail 650" if _retail_mkt_pretax > 0 else ""
+                        _feed_mtd_cogs_chk = st.checkbox(
+                            f"📈 Add Culinary Food COGS (+${_net_food_inv_add:,.2f}) to Live MTD Verified COGS (Feeds Live Pilot Ending FC %{_ret_note} — leave unchecked for prior-month historical drops)",
+                            value=False,
+                            key="t7_feed_mtd_cogs_chk",
+                        )
+                    else:
+                        _feed_mtd_cogs_chk = False
+                        if _retail_mkt_pretax > 0:
+                            st.info(f"☕ **100% Coded Outside Kitchen Food 260** (`650 — Retail / Coffee Shop`: **${_retail_mkt_pretax:,.2f}** pre-tax) — `$0.00` will be added to Kitchen MTD Verified COGS.")
                     if (stg_bundle["staged_updates"] or stg_bundle["credit_memos_staged"]) and st.button(
                         f"🚀 Commit {len(stg_bundle['staged_updates'])} SKU(s) to Vault & Log Pilot ROI Telemetry",
                         type="secondary", use_container_width=True, disabled=(dup_info["is_duplicate"] and not allow_dup_chk),
@@ -11135,12 +11286,19 @@ with main_work_col:
                             po_numbers=po_info["po_numbers"], batch_fingerprint=stg_bundle["batch_fingerprint"],
                             allow_duplicate_override=bool(allow_dup_chk),
                             delivery_fees=stg_bundle.get("delivery_fees_staged") or [],
+                            invoice_numbers=_inv_nums_stg,
+                            order_numbers=_ord_nums_stg,
                         )
                         if _feed_mtd_cogs_chk and _net_food_inv_add > 0:
                             settings["mtd_actual_cogs"] = round(float(settings.get("mtd_actual_cogs", 0.0) or 0.0) + _net_food_inv_add, 2)
                         save_db(db)
+                        _gl_ov_store.pop(_gl_batch_sig, None)
                         _df_msg = f" • Logged ${c_res.get('delivery_fee_dollars', 0.0):,.2f} in delivery fees ({c_res.get('delivery_fee_count', 0)} ticket(s))" if c_res.get("delivery_fee_count") else ""
-                        st.success(f"Committed! Added {c_res['new_count']} new SKU(s), updated {c_res['updated_count']} price(s), flagged {c_res['spike_count']} >5% spike(s){_df_msg}!")
+                        _gl_msg = " • GL Allocation: " + " | ".join(
+                            f"{b['gl_dept_code']} {b['gl_name']}: ${b['pretax_subtotal']:,.2f}"
+                            for b in (c_res.get("gl_spend_breakdown") or [])
+                        ) if c_res.get("gl_spend_breakdown") else ""
+                        st.success(f"Committed! Added {c_res['new_count']} new SKU(s), updated {c_res['updated_count']} price(s), flagged {c_res['spike_count']} >5% spike(s){_df_msg}{_gl_msg}!")
                         st.rerun()
 
         with inv_t_paper:

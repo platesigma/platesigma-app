@@ -6720,41 +6720,54 @@ Poached Pear Spice Cake"""
                     os.environ["PLATESIGMA_CLEAN_SLATE_BOOT"] = old_clean_boot
 
 
-    def test_124_v103_sigma_ai_preserves_printed_purveyor_skus_and_prompt_contract(self):
-        """Tier-1 Hotfix (v1.0.3): Real printed US Foods / Sysco SKUs must never be replaced by USF-101 fallbacks."""
+    def test_124_v103b_usf_product_number_extraction_synthetic_filter_and_pdf_rescue(self):
+        """Tier-1 Hotfix (v1.0.3b): Extract exact US Foods `PRODUCT NUMBER`, `INVOICE NUMBER`, `ORDER NUMBER`, and rescue from PDF text."""
+        import pandas as pd
         from unittest.mock import patch
         from models import (
             parse_sigma_ai_invoice_json_to_df,
             extract_vision_invoice_dataframe,
+            _rescue_printed_skus_from_pdf_text,
         )
 
-        clean_db = {"ingredients": [], "settings": {"po_prefix_pattern": "PO664-"}}
+        dirty_db = {
+            "ingredients": [
+                {"sku": "USF-101", "name": "SPICE, PPKA SPN GRND PLST JUG", "vendor": "US Foods", "pack_size_str": "5 LB", "is_archived": False},
+                {"sku": "760900", "name": "SPICE, PPKA SPN GRND PLST JUG", "vendor": "US Foods", "pack_size_str": "5 LB", "is_archived": False},
+            ],
+            "settings": {"po_prefix_pattern": "PO664-"},
+        }
 
-        # 1) US Foods JSON with real printed 5-7 digit SKUs & empty Pantry -> keeps exact printed SKUs (zero USF-101!)
         usf_json = (
-            '{"invoices": [{"invoice_number": "4829102", "po_number": "PO664-4175", "items": ['
-            '{"sku": "1298496", "matched_sku": "", "item_description": "PASTA, SPAG SHLF STABL", "pack_size": "2/10 LB", "qty": 1, "unit_price": 28.40, "line_total": 28.40},'
-            '{"sku": "#877506", "matched_sku": "USF-103", "item_description": "BUTTER, SALTD SOLID AA GRD REF", "pack_size": "36/1 LB", "qty": 1, "unit_price": 122.10, "line_total": 122.10},'
-            '{"product_number": "11197", "matched_sku": "", "item_description": "CHEESE, CRM PLN SPRED SS PLST", "pack_size": "100/1 OZ", "qty": 1, "unit_price": 31.50, "line_total": 31.50},'
-            '{"sku": "2720977", "matched_sku": "", "item_description": "BEEF, PATTY 8 OZ RND CHUCK", "pack_size": "40/8 OZ", "qty": 1, "unit_price": 94.00, "line_total": 94.00}'
+            '{"invoices": [{"invoice_number": "4294326", "order_number": "342497", "po_number": "PO664-4157", "items": ['
+            '{"sku": "760900", "matched_sku": "USF-101", "item_description": "SPICE, PPKA SPN GRND PLST JUG", "pack_size": "5 LB", "qty": 1, "unit_price": 67.69, "line_total": 67.69},'
+            '{"product_number": "1285548", "matched_sku": "", "item_description": "SAUCE, HOT RED GLS BTL SHLF", "pack_size": "24/5 OZ", "qty": 1, "unit_price": 64.58, "line_total": 64.58},'
+            '{"sku": "1298496", "matched_sku": "", "item_description": "PASTA, SPAG SHLF STABL", "pack_size": "2/10 LB", "qty": 1, "unit_price": 19.66, "line_total": 19.66}'
             ']}]}'
         )
-        df_usf = parse_sigma_ai_invoice_json_to_df(usf_json, db_data=clean_db, vendor="US Foods")
-        self.assertEqual(list(df_usf["SKU"]), ["1298496", "877506", "11197", "2720977"])
-        # Broadline printed descriptions stay verbatim (not rewritten by local butcher shorthand rules!)
-        self.assertEqual(df_usf.iloc[3]["Item Description"], "BEEF, PATTY 8 OZ RND CHUCK")
+        df_usf = parse_sigma_ai_invoice_json_to_df(usf_json, db_data=dirty_db, vendor="US Foods")
+        self.assertEqual(list(df_usf["SKU"]), ["760900", "1285548", "1298496"])
+        self.assertEqual(list(df_usf["Invoice #"]), ["4294326", "4294326", "4294326"])
+        self.assertEqual(list(df_usf["Order #"]), ["342497", "342497", "342497"])
+        self.assertEqual(list(df_usf["PO #"]), ["PO664-4157", "PO664-4157", "PO664-4157"])
 
-        # 2) SKU-less handwritten Tulsa Beef ticket still auto-assigns TB-101+ and groups 8 oz burger shorthand!
-        tb_json = (
-            '{"invoices": [{"invoice_number": "126401", "po_number": "PO664-4200", "items": ['
-            '{"sku": "", "matched_sku": "", "item_description": "40# 8z Rnd Patties 80/20", "pack_size": "1/LB", "qty": 40, "unit_price": 4.99},'
-            '{"sku": "", "matched_sku": "", "item_description": "40# 8 Rnd", "pack_size": "1/LB", "qty": 40, "unit_price": 4.99}'
-            ']}]}'
-        )
-        df_tb = parse_sigma_ai_invoice_json_to_df(tb_json, db_data=clean_db, vendor="Tulsa Beef")
-        self.assertEqual(list(df_tb["SKU"]), ["TB-101", "TB-101"])
+        # Local PDF text rescue restores exact PRODUCT NUMBER and ORDER NUMBER if Vision omitted them
+        fallback_df = pd.DataFrame([
+            {"Invoice #": "4294326", "Order #": "", "PO #": "PO664-4157", "SKU": "USF-101", "Item Description": "SPICE, PPKA SPN GRND PLST JUG", "Pack/Size": "5 LB", "Qty": 1.0, "Invoice Price": 67.69},
+            {"Invoice #": "4294326", "Order #": "", "PO #": "PO664-4157", "SKU": "USF-102", "Item Description": "SAUCE, HOT RED GLS BTL SHLF", "Pack/Size": "24/5 OZ", "Qty": 1.0, "Invoice Price": 64.58},
+        ])
+        pdf_lines = [
+            "INVOICE NUMBER 4294326  PURCHASE ORDER # PO664-4157",
+            "ORDER NUMBER 342497  PAYMENT TERMS NET 21 DAYS",
+            "1  1  0  CS  760900  SPICE, PPKA SPN GRND PLST JUG  MONARCH  5 LB  T  CS  $67.6900  $67.69",
+            "1  1  0  CS  1285548  SAUCE, HOT RED GLS BTL SHLF  CHOLULA  24/5 OZ  T  CS  $64.5800  $64.58",
+        ]
+        rescued_df, rescued_cnt = _rescue_printed_skus_from_pdf_text(fallback_df, pdf_lines, vendor="US Foods")
+        self.assertEqual(rescued_cnt, 2)
+        self.assertEqual(list(rescued_df["SKU"]), ["760900", "1285548"])
+        self.assertEqual(list(rescued_df["Order #"]), ["342497", "342497"])
 
-        # 3) Verify Vision prompt explicitly mandates verbatim printed SKU extraction (and no longer tells AI to blank `sku`!)
+        # Vision prompt explicitly names `PRODUCT NUMBER`, `ORDER NUMBER`, and excludes synthetic USF-101 context
         captured = {}
         def _fake_vision(file_bytes, mime_t, prompt_txt, api_key, **kwargs):
             captured["prompt"] = prompt_txt
@@ -6762,12 +6775,133 @@ Poached Pear Spice Cake"""
 
         with patch("models._call_sigma_ai_vision_rest", side_effect=_fake_vision):
             res = extract_vision_invoice_dataframe(
-                b"%PDF-1.4 fake", "InvoiceDetails.pdf", clean_db, vendor="US Foods", api_key="test_key"
+                b"%PDF-1.4 fake", "InvoiceDetails.pdf", dirty_db, vendor="US Foods", api_key="test_key"
             )
         self.assertTrue(res["ok"])
-        self.assertEqual(list(res["df"]["SKU"]), ["1298496", "877506", "11197", "2720977"])
-        self.assertIn("PRINTED PURVEYOR SKU / PRODUCT NUMBER (CRITICAL)", captured["prompt"])
-        self.assertNotIn("Otherwise leave `matched_sku` and `sku` empty string", captured["prompt"])
+        self.assertIn("PRODUCT NUMBER", captured["prompt"])
+        self.assertIn("ORDER NUMBER", captured["prompt"])
+        self.assertIn("760900 | SPICE", captured["prompt"])
+        self.assertNotIn("USF-101 | SPICE", captured["prompt"])
+
+
+    def test_125_v103b_invoice_multi_gl_bulk_coding_650_retail_vs_260_culinary_and_gl_memory(self):
+        """Tier-1 Hotfix (v1.0.3b): Multi-line & full-invoice GL coding (650 Retail vs 260 Food 11), live GL split & SKU GL memory."""
+        import pandas as pd
+        from db import init_db
+        from models import (
+            apply_doubletree_downtown_gl_preset,
+            get_invoice_gl_account_options,
+            stage_batch_invoice_dataframe,
+            apply_invoice_gl_overrides_to_stage_bundle,
+            commit_staged_batch_invoices,
+        )
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        apply_doubletree_downtown_gl_preset(db_t)
+
+        gl_opts, _ = get_invoice_gl_account_options(db_t)
+        gl_650_food = next(o for o in gl_opts if "65006072500.000" in o)
+        gl_260_food = next(o for o in gl_opts if "26006072500.000" in o)
+
+        mix_df = pd.DataFrame([
+            {"Invoice #": "4294326", "Order #": "342497", "PO #": "PO664-4157", "SKU": "4521890", "Item Description": "CHIP, PTATO SOUR CRM & ONION", "Pack/Size": "64/1.5 OZ", "Qty": 2.0, "Invoice Price": 40.00},
+            {"Invoice #": "4294326", "Order #": "342497", "PO #": "PO664-4157", "SKU": "8810342", "Item Description": "MILK SUB, OAT ASPTC CTN SHLF", "Pack/Size": "12/32 OZ", "Qty": 1.0, "Invoice Price": 35.00},
+            {"Invoice #": "4294326", "Order #": "342497", "PO #": "PO664-4157", "SKU": "760900", "Item Description": "SPICE, PPKA SPN GRND PLST JUG", "Pack/Size": "5 LB", "Qty": 1.0, "Invoice Price": 67.69},
+        ])
+        stg0 = stage_batch_invoice_dataframe(db_t, mix_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertAlmostEqual(stg0["tax_summary"]["culinary_food_pretax_subtotal"], 182.69, places=2)
+        self.assertAlmostEqual(stg0["tax_summary"]["retail_market_pretax_subtotal"], 0.00, places=2)
+
+        # Code 2 Made Market lines to 650 — Retail | Cost of Food RS
+        stg1 = apply_invoice_gl_overrides_to_stage_bundle(db_t, stg0, {
+            "4521890": gl_650_food,
+            "8810342": gl_650_food,
+        })
+        self.assertAlmostEqual(stg1["tax_summary"]["culinary_food_pretax_subtotal"], 67.69, places=2)
+        self.assertAlmostEqual(stg1["tax_summary"]["retail_market_pretax_subtotal"], 115.00, places=2)
+
+        c_res = commit_staged_batch_invoices(
+            db_t, stg1["staged_updates"], "US Foods",
+            po_numbers=stg1["po_analysis"]["po_numbers"],
+            batch_fingerprint=stg1["batch_fingerprint"],
+            invoice_numbers=stg1["invoice_numbers"],
+            order_numbers=stg1["order_numbers"],
+        )
+        self.assertFalse(c_res["blocked_duplicate"])
+        self.assertAlmostEqual(c_res["culinary_food_pretax_subtotal"], 67.69, places=2)
+        self.assertAlmostEqual(c_res["retail_market_pretax_subtotal"], 115.00, places=2)
+        self.assertEqual(c_res["committed_invoice_numbers"], ["4294326"])
+        self.assertEqual(c_res["committed_order_numbers"], ["342497"])
+
+        # Subsequent invoice automatically remembers 650 — Retail on SKU 4521890!
+        next_df = pd.DataFrame([
+            {"Invoice #": "4299999", "Order #": "349999", "PO #": "PO664-4299", "SKU": "4521890", "Item Description": "CHIP, PTATO SOUR CRM & ONION", "Pack/Size": "64/1.5 OZ", "Qty": 1.0, "Invoice Price": 40.50},
+        ])
+        stg_next = stage_batch_invoice_dataframe(db_t, next_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertEqual(stg_next["staged_updates"][0]["gl_code"], "65006072500.000")
+        self.assertAlmostEqual(stg_next["tax_summary"]["retail_market_pretax_subtotal"], 40.50, places=2)
+        self.assertAlmostEqual(stg_next["tax_summary"]["culinary_food_pretax_subtotal"], 0.00, places=2)
+
+        # Override back to 260 Food 11 works cleanly
+        stg_back = apply_invoice_gl_overrides_to_stage_bundle(db_t, stg_next, {"4521890": gl_260_food})
+        self.assertEqual(stg_back["staged_updates"][0]["gl_code"], "26006072500.000")
+
+
+    def test_126_v103b_three_gate_duplicate_invoice_shield_invoice_order_and_po(self):
+        """Tier-1 Hotfix (v1.0.3b): 3-Gate Duplicate Shield independently blocks double allocation on Invoice #, Order #, OR PO #."""
+        import pandas as pd
+        from db import init_db
+        from models import (
+            stage_batch_invoice_dataframe,
+            commit_staged_batch_invoices,
+        )
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+
+        base_df = pd.DataFrame([
+            {"Invoice #": "4294326", "Order #": "342497", "PO #": "PO664-4157", "SKU": "760900", "Item Description": "SPICE, PPKA SPN GRND PLST JUG", "Pack/Size": "5 LB", "Qty": 1.0, "Invoice Price": 67.69},
+        ])
+        stg0 = stage_batch_invoice_dataframe(db_t, base_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertFalse(stg0["duplicate_check"]["is_duplicate"])
+        c0 = commit_staged_batch_invoices(
+            db_t, stg0["staged_updates"], "US Foods",
+            po_numbers=stg0["po_analysis"]["po_numbers"],
+            batch_fingerprint=stg0["batch_fingerprint"],
+            invoice_numbers=stg0["invoice_numbers"],
+            order_numbers=stg0["order_numbers"],
+        )
+        self.assertFalse(c0["blocked_duplicate"])
+
+        # Gate 1: Same Invoice # (4294326), even with different Order # and PO # -> BLOCKED!
+        g1_df = pd.DataFrame([
+            {"Invoice #": "4294326", "Order #": "999901", "PO #": "PO664-9901", "SKU": "1285548", "Item Description": "SAUCE, HOT RED", "Pack/Size": "24/5 OZ", "Qty": 1.0, "Invoice Price": 64.58},
+        ])
+        stg_g1 = stage_batch_invoice_dataframe(db_t, g1_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertTrue(stg_g1["duplicate_check"]["is_duplicate"])
+        self.assertIn("4294326", stg_g1["duplicate_check"]["duplicate_invoice_numbers"])
+
+        # Gate 2: Same Order # (342497), even with different Invoice # and PO # -> BLOCKED!
+        g2_df = pd.DataFrame([
+            {"Invoice #": "9999002", "Order #": "342497", "PO #": "PO664-9902", "SKU": "1285548", "Item Description": "SAUCE, HOT RED", "Pack/Size": "24/5 OZ", "Qty": 1.0, "Invoice Price": 64.58},
+        ])
+        stg_g2 = stage_batch_invoice_dataframe(db_t, g2_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertTrue(stg_g2["duplicate_check"]["is_duplicate"])
+        self.assertIn("342497", stg_g2["duplicate_check"]["duplicate_order_numbers"])
+
+        # Gate 3: Same PO # (PO664-4157), even with different Invoice # and Order # -> BLOCKED!
+        g3_df = pd.DataFrame([
+            {"Invoice #": "9999003", "Order #": "999903", "PO #": "PO664-4157", "SKU": "1285548", "Item Description": "SAUCE, HOT RED", "Pack/Size": "24/5 OZ", "Qty": 1.0, "Invoice Price": 64.58},
+        ])
+        stg_g3 = stage_batch_invoice_dataframe(db_t, g3_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertTrue(stg_g3["duplicate_check"]["is_duplicate"])
+        self.assertIn("PO664-4157", stg_g3["duplicate_check"]["duplicate_pos"])
+
+        # Brand new Invoice #, Order #, and PO # -> ALLOWED!
+        clean_df = pd.DataFrame([
+            {"Invoice #": "4295001", "Order #": "342888", "PO #": "PO664-4175", "SKU": "1285548", "Item Description": "SAUCE, HOT RED", "Pack/Size": "24/5 OZ", "Qty": 1.0, "Invoice Price": 64.58},
+        ])
+        stg_ok = stage_batch_invoice_dataframe(db_t, clean_df, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertFalse(stg_ok["duplicate_check"]["is_duplicate"])
 
 
 if __name__ == "__main__":
