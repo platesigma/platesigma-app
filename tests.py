@@ -6720,5 +6720,55 @@ Poached Pear Spice Cake"""
                     os.environ["PLATESIGMA_CLEAN_SLATE_BOOT"] = old_clean_boot
 
 
+    def test_124_v103_sigma_ai_preserves_printed_purveyor_skus_and_prompt_contract(self):
+        """Tier-1 Hotfix (v1.0.3): Real printed US Foods / Sysco SKUs must never be replaced by USF-101 fallbacks."""
+        from unittest.mock import patch
+        from models import (
+            parse_sigma_ai_invoice_json_to_df,
+            extract_vision_invoice_dataframe,
+        )
+
+        clean_db = {"ingredients": [], "settings": {"po_prefix_pattern": "PO664-"}}
+
+        # 1) US Foods JSON with real printed 5-7 digit SKUs & empty Pantry -> keeps exact printed SKUs (zero USF-101!)
+        usf_json = (
+            '{"invoices": [{"invoice_number": "4829102", "po_number": "PO664-4175", "items": ['
+            '{"sku": "1298496", "matched_sku": "", "item_description": "PASTA, SPAG SHLF STABL", "pack_size": "2/10 LB", "qty": 1, "unit_price": 28.40, "line_total": 28.40},'
+            '{"sku": "#877506", "matched_sku": "USF-103", "item_description": "BUTTER, SALTD SOLID AA GRD REF", "pack_size": "36/1 LB", "qty": 1, "unit_price": 122.10, "line_total": 122.10},'
+            '{"product_number": "11197", "matched_sku": "", "item_description": "CHEESE, CRM PLN SPRED SS PLST", "pack_size": "100/1 OZ", "qty": 1, "unit_price": 31.50, "line_total": 31.50},'
+            '{"sku": "2720977", "matched_sku": "", "item_description": "BEEF, PATTY 8 OZ RND CHUCK", "pack_size": "40/8 OZ", "qty": 1, "unit_price": 94.00, "line_total": 94.00}'
+            ']}]}'
+        )
+        df_usf = parse_sigma_ai_invoice_json_to_df(usf_json, db_data=clean_db, vendor="US Foods")
+        self.assertEqual(list(df_usf["SKU"]), ["1298496", "877506", "11197", "2720977"])
+        # Broadline printed descriptions stay verbatim (not rewritten by local butcher shorthand rules!)
+        self.assertEqual(df_usf.iloc[3]["Item Description"], "BEEF, PATTY 8 OZ RND CHUCK")
+
+        # 2) SKU-less handwritten Tulsa Beef ticket still auto-assigns TB-101+ and groups 8 oz burger shorthand!
+        tb_json = (
+            '{"invoices": [{"invoice_number": "126401", "po_number": "PO664-4200", "items": ['
+            '{"sku": "", "matched_sku": "", "item_description": "40# 8z Rnd Patties 80/20", "pack_size": "1/LB", "qty": 40, "unit_price": 4.99},'
+            '{"sku": "", "matched_sku": "", "item_description": "40# 8 Rnd", "pack_size": "1/LB", "qty": 40, "unit_price": 4.99}'
+            ']}]}'
+        )
+        df_tb = parse_sigma_ai_invoice_json_to_df(tb_json, db_data=clean_db, vendor="Tulsa Beef")
+        self.assertEqual(list(df_tb["SKU"]), ["TB-101", "TB-101"])
+
+        # 3) Verify Vision prompt explicitly mandates verbatim printed SKU extraction (and no longer tells AI to blank `sku`!)
+        captured = {}
+        def _fake_vision(file_bytes, mime_t, prompt_txt, api_key, **kwargs):
+            captured["prompt"] = prompt_txt
+            return True, usf_json, "gemini-4-hydrogen"
+
+        with patch("models._call_sigma_ai_vision_rest", side_effect=_fake_vision):
+            res = extract_vision_invoice_dataframe(
+                b"%PDF-1.4 fake", "InvoiceDetails.pdf", clean_db, vendor="US Foods", api_key="test_key"
+            )
+        self.assertTrue(res["ok"])
+        self.assertEqual(list(res["df"]["SKU"]), ["1298496", "877506", "11197", "2720977"])
+        self.assertIn("PRINTED PURVEYOR SKU / PRODUCT NUMBER (CRITICAL)", captured["prompt"])
+        self.assertNotIn("Otherwise leave `matched_sku` and `sku` empty string", captured["prompt"])
+
+
 if __name__ == "__main__":
     unittest.main()

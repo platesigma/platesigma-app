@@ -18317,6 +18317,25 @@ def parse_sigma_ai_invoice_json_to_df(
             if ck_ex and ck_ex not in canon_to_sku:
                 canon_to_sku[ck_ex] = str(ing.get("sku", "")).strip()
 
+    is_meat_v = any(k in str(vendor or "").lower() for k in ("beef", "meat", "butcher"))
+    synth_sku_pat = re.compile(rf"^{re.escape(v_pref)}-\d+$", re.IGNORECASE)
+
+    def _clean_sku_tok(val: Any) -> str:
+        s_v = str(val or "").strip()
+        if s_v.startswith("#") and len(s_v) > 1:
+            s_v = s_v[1:].strip()
+        return s_v
+
+    def _is_placeholder_sku(s_v: str) -> bool:
+        sl = s_v.lower()
+        su = s_v.upper()
+        return (
+            not s_v
+            or sl in ("none", "null", "n/a", "na", "-", "—", "unknown", "blank")
+            or su.startswith(("AI-LINE-", "LINE-", "ITEM-", "SKU-"))
+            or "printed vendor" in sl
+        )
+
     clean_rows: List[Dict[str, Any]] = []
     deliv_seq = 1
     for idx_i, (meta, r) in enumerate(item_pairs, 1):
@@ -18335,18 +18354,40 @@ def parse_sigma_ai_invoice_json_to_df(
         is_deliv = is_delivery_or_freight_fee_line(raw_desc)
         canon_key, clean_desc = ("", raw_desc) if is_deliv else normalize_butcher_shorthand_identity(raw_desc, vendor=vendor)
 
-        raw_sk = str(r.get("matched_sku") or r.get("sku") or r.get("item_code") or "").strip()
-        is_placeholder_sk = (
-            not raw_sk
-            or raw_sk.lower() in ("none", "null", "n/a", "na", "-")
-            or raw_sk.upper().startswith(("AI-LINE-", "LINE-", "ITEM-"))
+        printed_sk = _clean_sku_tok(
+            r.get("sku")
+            or r.get("product_number")
+            or r.get("product_num")
+            or r.get("item_number")
+            or r.get("item_num")
+            or r.get("item_code")
+            or r.get("product_code")
+            or r.get("vendor_sku")
+            or r.get("supc")
+            or ""
         )
+        matched_sk = _clean_sku_tok(r.get("matched_sku") or "")
+
+        printed_valid = not _is_placeholder_sku(printed_sk)
+        printed_is_synth = printed_valid and bool(synth_sku_pat.match(printed_sk))
+        matched_valid = not _is_placeholder_sku(matched_sk)
+        matched_is_synth = matched_valid and bool(synth_sku_pat.match(matched_sk))
 
         if is_deliv:
             sk = f"{v_pref}-DELIV-{deliv_seq:02d}"
             deliv_seq += 1
-        elif not is_placeholder_sk:
-            sk = raw_sk
+        elif printed_valid and not printed_is_synth and (
+            not matched_valid or (matched_is_synth and bool(re.fullmatch(r"\d{3,12}", printed_sk)))
+        ):
+            sk = printed_sk
+            if canon_key and canon_key not in canon_to_sku:
+                canon_to_sku[canon_key] = sk
+        elif matched_valid:
+            sk = matched_sk
+            if canon_key and canon_key not in canon_to_sku:
+                canon_to_sku[canon_key] = sk
+        elif printed_valid:
+            sk = printed_sk
             if canon_key and canon_key not in canon_to_sku:
                 canon_to_sku[canon_key] = sk
         elif canon_key and canon_key in canon_to_sku:
@@ -18389,7 +18430,7 @@ def parse_sigma_ai_invoice_json_to_df(
             "Invoice #": inv_tag or po_cand or f"TICKET-{idx_i:02d}",
             "PO #": po_cand,
             "SKU": sk,
-            "Item Description": clean_desc if (canon_key and not is_deliv) else raw_desc,
+            "Item Description": clean_desc if (canon_key and not is_deliv and (is_meat_v or not printed_valid)) else raw_desc,
             "Pack/Size": pack_s,
             "Qty": round(qty_v, 2),
             "Invoice Price": round(prc_v, 2),
@@ -18445,20 +18486,26 @@ def extract_vision_invoice_dataframe(
         if not bool(i.get("is_archived", False))
         and (not v_low or v_low in str(i.get("vendor", "")).lower())
     ][:60]
-    sku_ctx = "\n".join(v_skus) if v_skus else "(No existing vendor SKUs — leave `matched_sku` blank so PlateSigma auto-assigns clean vendor SKUs)"
+    sku_ctx = (
+        "\n".join(v_skus)
+        if v_skus
+        else "(No existing vendor SKUs in Pantry yet — extract every printed purveyor Product # / Item # / SKU verbatim into `sku`; ONLY leave `sku` blank if the document has no printed SKU column, such as handwritten butcher tickets.)"
+    )
 
     po_pref_hint = str((db_data.get("settings") or {}).get("po_prefix_pattern") or "PO664-").strip()
     prompt_inv = (
-        f"You are an expert hotel purchasing clerk reading a scanned purveyor invoice or handwritten meat ticket PDF/photo (Purveyor: {vendor or 'Unknown'}).\n"
+        f"You are an expert hotel purchasing clerk reading a purveyor invoice or handwritten meat ticket PDF/photo (Purveyor: {vendor or 'Unknown'}).\n"
         "IMPORTANT: This file may contain MULTIPLE separate invoices across multiple pages. Read EVERY SINGLE PAGE and extract EVERY billable line item from ALL invoices!\n"
         "Return strict JSON matching this exact schema:\n"
-        '{"invoices": [{"invoice_number": "...", "po_number": "...", "items": [{"sku": "", "matched_sku": "", "item_description": "...", "pack_size": "1/LB", "qty": 1.0, "unit_price": 0.00, "line_total": 0.00}]}]}\n'
+        '{"invoices": [{"invoice_number": "...", "po_number": "...", "items": [{"sku": "printed vendor Product # / Item # / SKU (or empty string ONLY if none printed)", "matched_sku": "", "item_description": "...", "pack_size": "e.g. 2/10 LB or 1/LB", "qty": 1.0, "unit_price": 0.00, "line_total": 0.00}]}]}\n'
         "Rules:\n"
-        f"- HANDWRITTEN PO NUMBER: Carefully scan the top, bottom, and margins of EACH invoice page for a handwritten hotel PO number written in pen by the chef (typically formatted like `{po_pref_hint}xxxx`, e.g., `PO664-1234`). Put that exact PO number in `po_number` for that invoice!\n"
+        "- PRINTED PURVEYOR SKU / PRODUCT NUMBER (CRITICAL): Whenever the invoice prints a Product #, Item #, Material #, SUPC, or SKU column (for example US Foods 4-8 digit item numbers like '877506', '1298496', '11197', Sysco SUPC codes, or GoFresh/beverage SKUs), you MUST extract that exact printed code verbatim into `sku` (preserving exact digits/letters; NEVER invent prefixes like 'USF-' or 'AI-LINE-'). ONLY leave `sku` as empty string `\"\"` if the ticket genuinely has NO printed SKU/item code (such as handwritten local butcher tickets like Tulsa Beef).\n"
+        f"- PO NUMBER: Capture the printed or handwritten hotel PO number on EACH invoice page (typically formatted like `{po_pref_hint}xxxx`, e.g., `PO664-4175`). Put that exact PO number in `po_number` for that invoice!\n"
         "- For catch-weight meat tickets (e.g., '42.5# PSMO @ 14.95'), set qty=42.5, pack_size='1/LB', unit_price=14.95, line_total=635.38.\n"
-        "- Butcher shorthand: '8 oz rnd', '8z rnd', '8 rnd', '8 oz rounds', or 'patties' mean Beef Burger Patties 8 oz (80/20); 'cho' = Choice; 'lipon' = Lip-On Ribeye.\n"
+        "- For broadline distributor invoices (US Foods, Sysco, GoFresh), preserve the exact printed `pack_size` (e.g., '2/10 LB', '24/5 OZ', '6/#10 CN') and printed `item_description`.\n"
+        "- Butcher shorthand (handwritten meat tickets only): '8 oz rnd', '8z rnd', '8 rnd', '8 oz rounds', or 'patties' mean Beef Burger Patties 8 oz (80/20); 'cho' = Choice; 'lipon' = Lip-On Ribeye.\n"
         "- All numeric fields (`qty`, `unit_price`, `line_total`) MUST be plain numbers (no $ signs or units).\n"
-        "- If an item clearly matches one of the hotel's existing Pantry SKUs below, put that exact SKU in `matched_sku`. Otherwise leave `matched_sku` and `sku` empty string `""` (do NOT invent AI-LINE codes).\n"
+        "- EXISTING PANTRY MATCH: If the invoice has NO printed SKU (e.g., handwritten meat ticket) and clearly matches one of the hotel's existing Pantry SKUs below, put that exact SKU in `matched_sku`. If the invoice ALREADY has a printed purveyor SKU, ALWAYS keep that exact printed code in `sku` and never overwrite a printed purveyor SKU with a synthetic placeholder like 'USF-101' or 'AI-LINE-01'.\n"
         f"Existing {vendor or 'Hotel'} Pantry SKUs:\n{sku_ctx}"
     )
 
