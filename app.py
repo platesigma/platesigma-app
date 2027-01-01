@@ -200,6 +200,7 @@ from models import (
     parse_pct_text_input,
     estimate_packet_chef_hours_reclaimed,
     record_pilot_telemetry_event,
+    reset_pilot_roi_period_counters,
     get_pilot_roi_telemetry_summary,
     build_pilot_roi_scorecard_excel_bytes,
     build_sales_demo_kit_files,
@@ -11095,10 +11096,10 @@ with main_work_col:
                         if _xl_mode and not _xl_df.empty:
                             _dig_inv_notices.append(f"**{uf.name}** ({len(_xl_df)} lines via `{_xl_mode}` • $0.00 AI tokens)")
                 if _dig_inv_notices:
-                    st.success("⚡ **Native Digital Invoice Parser (v1.0.3e):** " + "  •  ".join(_dig_inv_notices))
+                    st.success("⚡ **Native Digital Invoice Parser (v1.0.3f):** " + "  •  ".join(_dig_inv_notices))
                 if _ai_inv_notices:
                     _ok_c1, _ok_c2 = st.columns([3.3, 1.0], gap="small", vertical_alignment="center")
-                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3e):** " + "  •  ".join(_ai_inv_notices))
+                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3f):** " + "  •  ".join(_ai_inv_notices))
                     if _ok_c2.button("🔄 Re-Scan PDF", use_container_width=True, key="btn_t7_rescan_ai_ok"):
                         st.session_state["_sigma_ai_inv_cache"] = {}
                         st.rerun()
@@ -12003,12 +12004,17 @@ with main_work_col:
         # Row 2: 3 Live-Fed Margin Proof Hero Cards (Dead-Flush with Row 1's 3 Columns!)
         mp1, mp2, mp3 = st.columns(3, gap="small")
         _live_fc_val = float(roi_sum["live_to_date_fc_pct"])
-        _roi_fc_col = get_food_cost_tier_color(_live_fc_val, is_light_mode=IS_LIGHT_MODE)
-        _roi_fc_star = f" {_roi_fc_col['badge']}" if _roi_fc_col["badge"] else ""
+        if _live_fc_val <= 0.0:
+            _live_fc_color = ACTIVE_PAL["kpi_value_text"]
+            _roi_fc_star = ""
+        else:
+            _roi_fc_col = get_food_cost_tier_color(_live_fc_val, is_light_mode=IS_LIGHT_MODE)
+            _live_fc_color = _roi_fc_col["color"]
+            _roi_fc_star = f" {_roi_fc_col['badge']}" if _roi_fc_col["badge"] else ""
         mp1.markdown(
             f"""<div class="ps-fc-kpi-card">
                 <div style="font-size:0.82rem;font-weight:700;color:{ACTIVE_PAL['kpi_label_text']};line-height:1.24;margin-bottom:4px;">1. Live Verified Ending FC %</div>
-                <div style="font-size:clamp(1.10rem, 1.55vw, 1.72rem);font-weight:800;color:{_roi_fc_col['color']};line-height:1.18;letter-spacing:-0.02em;">{_live_fc_val:.1f}%{_roi_fc_star}</div>
+                <div style="font-size:clamp(1.10rem, 1.55vw, 1.72rem);font-weight:800;color:{_live_fc_color};line-height:1.18;letter-spacing:-0.02em;">{_live_fc_val:.1f}%{_roi_fc_star}</div>
             </div>""",
             unsafe_allow_html=True,
         )
@@ -12034,7 +12040,10 @@ with main_work_col:
 
         _rem_gap = float(roi_sum["remaining_gap_to_target_pts"])
         _tgt_eff = float(roi_sum["target_fc_effective_pct"])
-        if _rem_gap <= 0.05:
+        if _live_fc_val <= 0.0:
+            _rem_disp = "⏳ Awaiting MTD Data"
+            _rem_color = ACTIVE_PAL["text_muted"]
+        elif _rem_gap <= 0.05:
             _rem_disp = f"✅ Target Beaten ({abs(_rem_gap):.1f} pts under)" if _rem_gap < -0.05 else "✅ On Target!"
             _rem_color = "#166534" if IS_LIGHT_MODE else "#34D399"
         else:
@@ -12094,6 +12103,56 @@ with main_work_col:
                 type="secondary",
                 use_container_width=True,
             )
+
+        _act_period_lbl = str(roi_sum.get("active_period_label") or "").strip()
+        if _act_period_lbl:
+            st.caption(f"🗓️ **Active Tracking Period:** `{_act_period_lbl}` *(Zero-PII audit rollover logged)*")
+
+        with st.expander("🗓️ Period Reset & Baseline Controls (Executive Chef / Admin Only)", expanded=False):
+            st.caption(
+                "Use at the start of a new live tracking period (e.g., Jan 1 after December baseline seeding). "
+                "**100% Non-Destructive:** Your **Pantry SKUs**, **December `price_history` & rolling `30d Avg` ledger**, "
+                "**3-Gate Duplicate Invoice Shield**, and **FC% Benchmarks** stay completely intact."
+            )
+            _cur_hrs_keep = float(roi_sum["counters"]["chef_hours_reclaimed"])
+            _cur_lab_keep = float(roi_sum["reclaimed_labor_dollars"])
+            _def_period_lbl = f"{datetime.now().strftime('%Y-%m-%d')} — {datetime.now().strftime('%b %Y')} Live Pilot Launch"
+            _in_period_lbl = st.text_input(
+                "New Period Label:",
+                value=_def_period_lbl,
+                key="roi_period_reset_lbl_in",
+                help="Logged to your immutable sync_logs audit trail when opening the new period.",
+            )
+            _keep_hrs_chk = st.checkbox(
+                f"Preserve Day-1 Onboarding Labor Credit (Keep {_cur_hrs_keep:.1f} hrs / ${_cur_lab_keep:,.0f} Chef Hours Reclaimed)",
+                value=True,
+                key="roi_period_keep_hrs_chk",
+            )
+            _confirm_rst_chk = st.checkbox(
+                "Confirm New Pilot Period Reset (Zeroes Above-Avg Spikes, Drops/Relief, Packet Case Savings & ++ Rev Distortion only)",
+                value=False,
+                key="roi_period_confirm_rst_chk",
+            )
+            if st.button(
+                "🗓️ Reset Variance Telemetry for New Period",
+                type="secondary",
+                use_container_width=True,
+                disabled=(not _confirm_rst_chk) or IS_GOV_READ_ONLY,
+                key="btn_roi_period_reset_exec",
+            ):
+                push_undo(f"Pilot ROI Period Reset ({_in_period_lbl.strip() or _def_period_lbl})")
+                _rst_res = reset_pilot_roi_period_counters(
+                    db,
+                    preserve_chef_hours=bool(_keep_hrs_chk),
+                    period_label=_in_period_lbl.strip() or _def_period_lbl,
+                )
+                save_db(db)
+                st.toast(
+                    f"Opened '{_rst_res['period_label']}' — cleared ${_rst_res['cleared_spikes_usd']:,.2f} prior spikes "
+                    f"(Chef Hours: {_rst_res['new_chef_hours']:.1f} hrs).",
+                    icon="🗓️",
+                )
+                st.rerun()
 
 
 st.markdown(

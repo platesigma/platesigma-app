@@ -11102,6 +11102,112 @@ def record_pilot_telemetry_event(
     return led
 
 
+def reset_pilot_roi_period_counters(
+    db_data: Dict[str, Any],
+    *,
+    preserve_chef_hours: bool = True,
+    period_label: str = "",
+) -> Dict[str, Any]:
+    """
+    v1.0.3f Guarded Period Telemetry Reset (100% Non-Destructive to Pantry SKUs, 30-Day History & 3-Gate Shield):
+      - Zeroes Above-Avg Spikes, Verified Market Drops / Relief, Packet Case Savings, OS&E Quarantined,
+        and ++ Rev Distortion so a new live period (e.g., Jan 1) opens on a spotless variance ledger.
+      - By default (`preserve_chef_hours=True`), locks in the current effective `chef_hours_reclaimed`
+        (e.g., 39.0 hrs / $1,628 Day-1 onboarding SKU build value) as a clean `period_reset_baseline`
+        so future January invoices/packets stack seamlessly on top without double-counting or wiping onboarding ROI.
+      - Never touches `ingredients`, `price_history`, `sku_purchase_ledger`, `committed_invoice_registry`,
+        or configured FC% benchmarks.
+    """
+    led = ensure_pilot_roi_ledger(db_data)
+    pre_sum = get_pilot_roi_telemetry_summary(db_data)
+    pre_cnt = pre_sum["counters"]
+    cnt = led["counters"]
+
+    prev_chef_hrs = round(float(pre_cnt.get("chef_hours_reclaimed", 0.0) or 0.0), 1)
+    prev_spikes = round(float(cnt.get("price_spikes_caught_dollars", 0.0) or 0.0), 2)
+    prev_drops = round(float(cnt.get("price_drops_relief_dollars", 0.0) or 0.0), 2)
+    prev_drop_cnt = int(cnt.get("price_drops_count", 0) or 0)
+    prev_case = round(float(cnt.get("packet_case_consolidation_saved_dollars", 0.0) or 0.0), 2)
+    prev_phantom = round(float(cnt.get("inclusive_phantom_rev_stripped_dollars", 0.0) or 0.0), 2)
+    prev_ose = round(float(cnt.get("ose_quarantined_dollars", 0.0) or 0.0), 2)
+
+    now_dt = datetime.now()
+    now_s = now_dt.strftime("%Y-%m-%d %H:%M")
+    today_s = now_dt.strftime("%Y-%m-%d")
+    clean_lbl = str(period_label or "").strip() or f"{today_s} — Live Pilot Period"
+
+    led.setdefault("period_reset_history", []).insert(0, {
+        "reset_at": now_s,
+        "period_label": clean_lbl,
+        "preserved_chef_hours": bool(preserve_chef_hours),
+        "carried_chef_hours": prev_chef_hrs if preserve_chef_hours else 0.0,
+        "cleared_spikes_usd": prev_spikes,
+        "cleared_drops_relief_usd": prev_drops,
+        "cleared_drops_count": prev_drop_cnt,
+        "cleared_case_savings_usd": prev_case,
+        "cleared_phantom_rev_usd": prev_phantom,
+        "cleared_ose_usd": prev_ose,
+    })
+    led["period_reset_history"] = led["period_reset_history"][:24]
+
+    cnt["price_spikes_caught_dollars"] = 0.0
+    cnt["price_drops_relief_dollars"] = 0.0
+    cnt["price_drops_count"] = 0
+    cnt["packet_case_consolidation_saved_dollars"] = 0.0
+    cnt["ose_quarantined_dollars"] = 0.0
+    cnt["inclusive_phantom_rev_stripped_dollars"] = 0.0
+    cnt["comp_meals_captured_count"] = 0
+    cnt["packets_processed_count"] = 0
+    cnt["invoices_committed_count"] = 0
+
+    if preserve_chef_hours:
+        cnt["chef_hours_reclaimed"] = prev_chef_hrs
+        led["events_log"] = (
+            [{
+                "date": now_s,
+                "event_type": "period_reset_baseline",
+                "beo_count": 0,
+                "cover_count": 0,
+                "spikes_usd": 0.0,
+                "drops_relief_usd": 0.0,
+                "case_saved_usd": 0.0,
+                "ose_usd": 0.0,
+                "phantom_rev_usd": 0.0,
+                "hours_saved": prev_chef_hrs,
+                "sig": f"period_reset::{now_s}",
+            }]
+            if prev_chef_hrs > 0.0
+            else []
+        )
+    else:
+        cnt["chef_hours_reclaimed"] = 0.0
+        led["events_log"] = []
+
+    led["active_period_label"] = clean_lbl
+    led["period_started_at"] = today_s
+
+    hrs_note = f"preserved {prev_chef_hrs:.1f} onboarding hrs" if preserve_chef_hours else "reset chef hours to 0.0 hrs"
+    db_data.setdefault("sync_logs", []).insert(0, {
+        "timestamp": now_dt.strftime("%Y-%m-%d %H:%M:%S"),
+        "connector": "🗓️ Pilot ROI Period Reset",
+        "mode": "Non-Destructive Telemetry Rollover",
+        "summary": (
+            f"Opened period '{clean_lbl}': cleared ${prev_spikes:,.2f} prior spikes & ${prev_drops:,.2f} prior drops; "
+            f"{hrs_note}. Pantry SKUs ({len(db_data.get('ingredients', []))}), 30d history & 3-Gate shield untouched."
+        ),
+    })
+
+    return {
+        "ok": True,
+        "period_label": clean_lbl,
+        "period_started_at": today_s,
+        "preserved_chef_hours": bool(preserve_chef_hours),
+        "new_chef_hours": cnt["chef_hours_reclaimed"],
+        "cleared_spikes_usd": prev_spikes,
+        "cleared_drops_relief_usd": prev_drops,
+    }
+
+
 def parse_pct_text_input(raw_val: Any, default: float = 0.0, min_val: float = 0.0, max_val: float = 80.0) -> float:
     """Parses clean chef text-box percentage entries like '31.2', '31.2%', or '25' cleanly into a clamped float."""
     s = re.sub(r"[^0-9.]", "", str(raw_val or "").strip())
@@ -11236,6 +11342,8 @@ def get_pilot_roi_telemetry_summary(
         "reclaimed_labor_dollars": reclaimed_labor_usd,
         "hard_cogs_saved_dollars": hard_cogs_saved_usd,
         "total_verified_value_dollars": total_verified_value_usd,
+        "active_period_label": str(led.get("active_period_label", "") or ""),
+        "period_started_at": str(led.get("period_started_at", "") or ""),
         "counters": cnt_out,
         "events_log": list(led.get("events_log", [])),
     }

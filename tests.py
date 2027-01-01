@@ -7446,5 +7446,110 @@ Poached Pear Spice Cake"""
         self.assertAlmostEqual(wing_wl["New ($)"], 107.50, places=2)
         self.assertIn("(30d Creep)", wing_wl["Jump (%)"])
 
+
+    def test_139_v103f_guarded_period_telemetry_reset_preserves_39hrs_skus_and_30d_history(self):
+        """v1.0.3f: Guarded Jan 1 Period Telemetry Reset zeroes spikes/drops while preserving Pantry SKUs, 30d history, 3-Gate Shield & onboarding Chef Hours (and shows Awaiting MTD Data on Day 0)."""
+        from db import init_db
+        from models import (
+            ensure_pilot_roi_ledger,
+            record_pilot_telemetry_event,
+            reset_pilot_roi_period_counters,
+            get_pilot_roi_telemetry_summary,
+            build_pilot_roi_scorecard_excel_bytes,
+        )
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        db_t["ingredients"] = [
+            {"sku": "10173", "name": "BERRY STRAWBERRY 8/1LB", "vendor": "GoFresh", "price": 47.27},
+            {"sku": "2721173", "name": "CHICKEN, WING 1&2JT RNDM JUMBO", "vendor": "US Foods", "price": 84.50},
+        ]
+        db_t["price_history"] = [
+            {"date": "2026-12-28", "sku": "10173", "old_price": 59.75, "new_price": 37.39, "pct_change": -37.4},
+        ]
+        db_t["sku_purchase_ledger"] = [
+            {"date": "2026-12-21", "sku": "10173", "vendor": "GoFresh", "qty": 3.0, "unit_price": 59.75},
+            {"date": "2026-12-28", "sku": "10173", "vendor": "GoFresh", "qty": 3.0, "unit_price": 37.39},
+        ]
+        db_t["committed_invoice_registry"] = [
+            {"vendor": "US Foods", "po_numbers": ["PO664-4334"], "invoice_numbers": ["5000932"], "fingerprint": "abc123456789"}
+        ]
+        db_t["settings"]["mtd_actual_food_revenue"] = 0.0
+        db_t["settings"]["mtd_actual_cogs"] = 0.0
+
+        led = ensure_pilot_roi_ledger(db_t)
+        led["starting_actual_fc_pct"] = 36.2
+        led["day1_theoretical_14d_fc_pct"] = 25.0
+        led["counters"]["price_spikes_caught_dollars"] = 97.28
+        led["counters"]["price_drops_relief_dollars"] = 22.36
+        led["counters"]["price_drops_count"] = 2
+        led["counters"]["packet_case_consolidation_saved_dollars"] = 145.00
+        led["counters"]["inclusive_phantom_rev_stripped_dollars"] = 310.00
+        led["counters"]["chef_hours_reclaimed"] = 39.0
+        led["events_log"] = [
+            {"date": "2026-12-31 14:00", "event_type": "invoice_batch_commit", "hours_saved": 39.0, "sig": "dec_seed"}
+        ]
+
+        # 1) Period Reset with preserve_chef_hours=True (default): clears variance counters, preserves 39.0 hrs + all DB history!
+        res = reset_pilot_roi_period_counters(
+            db_t,
+            preserve_chef_hours=True,
+            period_label="2027-01-01 — Jan 2027 Live Pilot Launch",
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["cleared_spikes_usd"], 97.28)
+        self.assertEqual(res["new_chef_hours"], 39.0)
+
+        roi_after = get_pilot_roi_telemetry_summary(db_t)
+        self.assertEqual(roi_after["counters"]["price_spikes_caught_dollars"], 0.0)
+        self.assertEqual(roi_after["counters"]["price_drops_relief_dollars"], 0.0)
+        self.assertEqual(roi_after["counters"]["price_drops_count"], 0)
+        self.assertEqual(roi_after["counters"]["packet_case_consolidation_saved_dollars"], 0.0)
+        self.assertEqual(roi_after["counters"]["inclusive_phantom_rev_stripped_dollars"], 0.0)
+        self.assertEqual(roi_after["counters"]["chef_hours_reclaimed"], 39.0)
+        self.assertAlmostEqual(roi_after["reclaimed_labor_dollars"], 1628.25, places=2)
+        self.assertEqual(roi_after["active_period_label"], "2027-01-01 — Jan 2027 Live Pilot Launch")
+        self.assertEqual(roi_after["starting_actual_fc_pct"], 36.2)
+        self.assertEqual(roi_after["day1_theoretical_14d_fc_pct"], 25.0)
+
+        # Verify zero collateral damage to Pantry, 30d history, purchase ledger, or 3-Gate Shield!
+        self.assertEqual(len(db_t["ingredients"]), 2)
+        self.assertEqual(len(db_t["price_history"]), 1)
+        self.assertEqual(len(db_t["sku_purchase_ledger"]), 2)
+        self.assertEqual(len(db_t["committed_invoice_registry"]), 1)
+        self.assertTrue(any("Pilot ROI Period Reset" in str(lg.get("connector", "")) for lg in db_t.get("sync_logs", [])))
+
+        # 2) Subsequent January commit adds cleanly on top of 39.0 hrs and tracks new spikes & drops from $0.00!
+        record_pilot_telemetry_event(
+            db_t,
+            event_type="invoice_batch_commit",
+            price_spikes_caught_dollars=18.50,
+            price_drops_relief_dollars=12.00,
+            price_drops_count=1,
+            chef_hours_reclaimed=1.0,
+            dedup_signature="jan1_inv_01",
+        )
+        roi_jan = get_pilot_roi_telemetry_summary(db_t)
+        self.assertEqual(roi_jan["counters"]["price_spikes_caught_dollars"], 18.50)
+        self.assertEqual(roi_jan["counters"]["price_drops_relief_dollars"], 12.00)
+        self.assertEqual(roi_jan["counters"]["price_drops_count"], 1)
+        self.assertGreaterEqual(roi_jan["counters"]["chef_hours_reclaimed"], 40.0)
+        self.assertGreater(len(build_pilot_roi_scorecard_excel_bytes(db_t, roi_jan)), 4000)
+
+        # 3) Full reset with preserve_chef_hours=False zeroes chef hours cleanly with zero events_log resurrection!
+        res_zero = reset_pilot_roi_period_counters(db_t, preserve_chef_hours=False, period_label="Q2 Full Reset")
+        self.assertEqual(res_zero["new_chef_hours"], 0.0)
+        roi_zero = get_pilot_roi_telemetry_summary(db_t)
+        self.assertEqual(roi_zero["counters"]["chef_hours_reclaimed"], 0.0)
+
+        # 4) Verify app.py UI guardrails (collapsed expander, Day-0 Awaiting MTD Data, zero number_input in pilot_roi)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"), "r", encoding="utf-8") as fa:
+            app_src = fa.read()
+        idx_roi = app_src.index('    elif ACTIVE_MOD == "pilot_roi":')
+        roi_blk = app_src[idx_roi:]
+        self.assertIn("Period Reset & Baseline Controls", roi_blk)
+        self.assertIn("reset_pilot_roi_period_counters", roi_blk)
+        self.assertIn("⏳ Awaiting MTD Data", roi_blk)
+        self.assertNotIn("number_input(", roi_blk)
+
 if __name__ == "__main__":
     unittest.main()
