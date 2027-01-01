@@ -248,6 +248,9 @@ from models import (
     record_governance_audit_event,
     compute_rolling_14day_forecast_window,
     compute_sku_mom_price_change,
+    PANTRY_SORT_OPTIONS,
+    sort_pantry_dataframe,
+    DELIVERY_FEE_GL_OPTION_LABEL,
     get_top5_morning_price_watchlist,
     compute_kitchen_pantry_and_beo_readiness,
     analyze_sales_vs_beo_integrity_radar,
@@ -10114,14 +10117,25 @@ with main_work_col:
                     _psk = str(_ph_ev.get("sku", "")).strip()
                     if _psk:
                         _ph_by_sku.setdefault(_psk, []).append(_ph_ev)
-                ing_df["mom_price_display"] = [
-                    compute_sku_mom_price_change(db, r, history_by_sku=_ph_by_sku)["display"]
+                _mom_meta_list = [
+                    compute_sku_mom_price_change(db, r, history_by_sku=_ph_by_sku)
                     for r in all_ings
                 ]
+                ing_df["mom_price_display"] = [m["display"] for m in _mom_meta_list]
+                ing_df["_mom_pct_num"] = [float(m["pct_delta"]) for m in _mom_meta_list]
+                ing_df["_mom_dollar_num"] = [float(m["dollar_delta"]) for m in _mom_meta_list]
                 is_flag_series = pd.Series([is_missing_or_unpriced_ing(r)[0] or is_missing_or_unpriced_ing(r)[1] for r in all_ings])
                 is_nf_series = pd.Series([is_non_food_item(r) for r in all_ings])
 
-                show_arch_skus = st.checkbox("🗄️ Show Archived / Seasonal SKUs in Vault Table", value=False, key="t6_show_arch_skus")
+                _p_ctrl1, _p_ctrl2 = st.columns([1.85, 1.45], gap="small", vertical_alignment="bottom")
+                show_arch_skus = _p_ctrl1.checkbox("🗄️ Show Archived / Seasonal SKUs in Vault Table", value=False, key="t6_show_arch_skus")
+                pantry_sort_by = _p_ctrl2.selectbox(
+                    "Sort Pantry By:",
+                    PANTRY_SORT_OPTIONS,
+                    index=0,
+                    key="t6_pantry_sort_by",
+                    help="Defaults to Alphabetical (A → Z) so purveyor lead-nouns group like foods together. Flip to '📊 Insight Mode' to bubble your biggest 30-day spikes & drops straight to Row 1!",
+                )
                 is_arch_series = pd.Series([bool(r.get("is_archived", False)) for r in all_ings])
                 mask = pd.Series([True] * len(ing_df))
                 if not show_arch_skus:
@@ -10145,9 +10159,9 @@ with main_work_col:
                     scores = [score_vault_search_item(rec, search_q) for rec in all_ings]
                     ing_df["_search_score"] = scores
                     mask &= ing_df["_search_score"] > 0.0
-                    filtered_df = ing_df[mask].sort_values(by="_search_score", ascending=False).copy()
+                    filtered_df = ing_df[mask].sort_values(by="_search_score", ascending=False).reset_index(drop=True).copy()
                 else:
-                    filtered_df = ing_df[mask].copy()
+                    filtered_df = sort_pantry_dataframe(ing_df[mask].copy(), sort_by=pantry_sort_by)
 
                 # Priority Pantry column order:
                 # 1. Item Description, 2. Purveyor, 3. SKU, 4. Pack/Size, 5. Pricing Mode, 6. Price ($), 7. MoM Price Δ,
@@ -10304,6 +10318,8 @@ with main_work_col:
                         for rec_d in edited_vault.to_dict(orient="records"):
                             rec_d.pop("ep_cost_per_oz", None)
                             rec_d.pop("mom_price_display", None)
+                            rec_d.pop("_mom_pct_num", None)
+                            rec_d.pop("_mom_dollar_num", None)
                             _sk_sv = str(rec_d.get("sku", "")).strip()
                             _prev_obj = _existing_by_sku.get(_sk_sv)
                             _new_pr_sv = round(float(rec_d.get("price", 0.0) or 0.0), 2)
@@ -10328,6 +10344,8 @@ with main_work_col:
                                     rec_d["is_archived"] = bool(_prev_obj["is_archived"])
                                 if _prev_obj.get("custom_gl_class"):
                                     rec_d["custom_gl_class"] = _prev_obj["custom_gl_class"]
+                                if _prev_obj.get("custom_gl_override"):
+                                    rec_d["custom_gl_override"] = _prev_obj["custom_gl_override"]
                             else:
                                 rec_d["last_price"] = _new_pr_sv
                             _, pq, pu, expl = parse_usf_pack_size(str(rec_d.get("pack_size_str", "1/EA")))
@@ -11039,7 +11057,7 @@ with main_work_col:
                         if _csv_mode and not _csv_df.empty:
                             _dig_inv_notices.append(f"**{uf.name}** ({len(_csv_df)} lines via `{_csv_mode}` • $0.00 AI tokens)")
                     elif fn_l.endswith((".png", ".jpg", ".jpeg", ".webp")):
-                        _ck = f"v103c::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
+                        _ck = f"v103e::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
                         if _ck not in _ai_inv_cache:
                             with st.spinner(f"🤖 SigmaAI™ Vision reading handwritten ticket '{uf.name}'..."):
                                 _ai_inv_cache[_ck] = extract_vision_invoice_dataframe(
@@ -11059,7 +11077,7 @@ with main_work_col:
                             _dig_inv_notices.append(f"**{uf.name}** ({len(_dig_df)} lines via `{_det_pv} Digital PDF` • $0.00 AI tokens)")
                         else:
                             # Scanned paper PDF (e.g., handwritten Tulsa Beef scanner email!) -> auto-route to SigmaAI™ Vision!
-                            _ck = f"v103c::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
+                            _ck = f"v103e::{uf.name}::{len(f_bytes)}::{sel_inv_vendor}"
                             if _ck not in _ai_inv_cache:
                                 with st.spinner(f"🤖 Scanned PDF detected — SigmaAI™ Vision reading '{uf.name}'..."):
                                     _ai_inv_cache[_ck] = extract_vision_invoice_dataframe(
@@ -11077,10 +11095,10 @@ with main_work_col:
                         if _xl_mode and not _xl_df.empty:
                             _dig_inv_notices.append(f"**{uf.name}** ({len(_xl_df)} lines via `{_xl_mode}` • $0.00 AI tokens)")
                 if _dig_inv_notices:
-                    st.success("⚡ **Native Digital Invoice Parser (v1.0.3d):** " + "  •  ".join(_dig_inv_notices))
+                    st.success("⚡ **Native Digital Invoice Parser (v1.0.3e):** " + "  •  ".join(_dig_inv_notices))
                 if _ai_inv_notices:
                     _ok_c1, _ok_c2 = st.columns([3.3, 1.0], gap="small", vertical_alignment="center")
-                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3d):** " + "  •  ".join(_ai_inv_notices))
+                    _ok_c1.success("🤖 **SigmaAI™ Vision Auto-Extracted (v1.0.3e):** " + "  •  ".join(_ai_inv_notices))
                     if _ok_c2.button("🔄 Re-Scan PDF", use_container_width=True, key="btn_t7_rescan_ai_ok"):
                         st.session_state["_sigma_ai_inv_cache"] = {}
                         st.rerun()
@@ -11144,18 +11162,28 @@ with main_work_col:
                     _deliv_fees_stg = stg_bundle.get("delivery_fees_staged") or []
                     _deliv_fees_tot = float(tx_s.get("delivery_fees_total", 0.0) or 0.0)
                     _retail_sub_top = float(tx_s.get("retail_market_pretax_subtotal", 0.0) or 0.0)
+                    _rooms_sub_top = float(tx_s.get("rooms_comp_pretax_subtotal", 0.0) or 0.0)
                     _cul_sub_top = float(tx_s.get("culinary_food_pretax_subtotal", tx_s.get("food_pretax_subtotal", 0.0)) or 0.0)
                     _food_bar_sub_cap = (
                         f"Culinary: ${_cul_sub_top:,.2f} • Retail 650: ${_retail_sub_top:,.2f}"
                         if _retail_sub_top > 0
                         else f"Food Tax ({tx_s['food_tax_pct']:.3f}%): ${tx_s['food_tax_dollars']:,.2f}"
                     )
-                    tx1, tx2, tx3, tx4, tx5 = st.columns(5)
-                    ps_metric(tx1, "Food/Retail Pre-Tax", f"${tx_s['food_pretax_subtotal']:,.2f}", _food_bar_sub_cap)
-                    ps_metric(tx2, "Non-Food OS&E Subtotal", f"${tx_s['non_food_pretax_subtotal']:,.2f}", f"OS&E Tax ({tx_s['non_food_tax_pct']:.3f}%): ${tx_s['non_food_tax_dollars']:,.2f}")
-                    ps_metric(tx3, "🚚 Delivery Fees", f"${_deliv_fees_tot:,.2f}", f"{len(_deliv_fees_stg)} Fee Line(s) • Excluded from SKUs")
-                    ps_metric(tx4, "Credit Memos", f"-${tx_s['credit_memos_total']:,.2f}", f"{len(stg_bundle['credit_memos_staged'])} Credit Line(s)")
-                    ps_metric(tx5, "Est. Invoice Total", f"${tx_s['estimated_invoice_total_with_tax']:,.2f}", f"Tax: ${tx_s['total_tax_dollars']:,.2f} + Deliv: ${_deliv_fees_tot:,.2f}")
+                    if _rooms_sub_top > 0:
+                        tx1, tx_rm, tx2, tx3, tx4, tx5 = st.columns(6)
+                        ps_metric(tx1, "Food/Retail Pre-Tax", f"${tx_s['food_pretax_subtotal']:,.2f}", _food_bar_sub_cap)
+                        ps_metric(tx_rm, "🛏️ Rooms 200 Comp", f"${_rooms_sub_top:,.2f}", "Excluded from Kitchen Food")
+                        ps_metric(tx2, "Non-Food OS&E Subtotal", f"${tx_s['non_food_pretax_subtotal']:,.2f}", f"OS&E Tax ({tx_s['non_food_tax_pct']:.3f}%): ${tx_s['non_food_tax_dollars']:,.2f}")
+                        ps_metric(tx3, "🚚 Delivery Fees", f"${_deliv_fees_tot:,.2f}", f"{len(_deliv_fees_stg)} Fee Line(s) • Excluded from SKUs")
+                        ps_metric(tx4, "Credit Memos", f"-${tx_s['credit_memos_total']:,.2f}", f"{len(stg_bundle['credit_memos_staged'])} Credit Line(s)")
+                        ps_metric(tx5, "Est. Invoice Total", f"${tx_s['estimated_invoice_total_with_tax']:,.2f}", f"Tax: ${tx_s['total_tax_dollars']:,.2f} + Deliv: ${_deliv_fees_tot:,.2f}")
+                    else:
+                        tx1, tx2, tx3, tx4, tx5 = st.columns(5)
+                        ps_metric(tx1, "Food/Retail Pre-Tax", f"${tx_s['food_pretax_subtotal']:,.2f}", _food_bar_sub_cap)
+                        ps_metric(tx2, "Non-Food OS&E Subtotal", f"${tx_s['non_food_pretax_subtotal']:,.2f}", f"OS&E Tax ({tx_s['non_food_tax_pct']:.3f}%): ${tx_s['non_food_tax_dollars']:,.2f}")
+                        ps_metric(tx3, "🚚 Delivery Fees", f"${_deliv_fees_tot:,.2f}", f"{len(_deliv_fees_stg)} Fee Line(s) • Excluded from SKUs")
+                        ps_metric(tx4, "Credit Memos", f"-${tx_s['credit_memos_total']:,.2f}", f"{len(stg_bundle['credit_memos_staged'])} Credit Line(s)")
+                        ps_metric(tx5, "Est. Invoice Total", f"${tx_s['estimated_invoice_total_with_tax']:,.2f}", f"Tax: ${tx_s['total_tax_dollars']:,.2f} + Deliv: ${_deliv_fees_tot:,.2f}")
 
                     po_info = stg_bundle["po_analysis"]
                     _inv_nums_stg = stg_bundle.get("invoice_numbers") or []
@@ -11179,17 +11207,28 @@ with main_work_col:
                     dup_info = stg_bundle["duplicate_check"]
                     allow_dup_chk = False
                     if dup_info["is_duplicate"]:
-                        st.error(f"🛑 **3-Gate Duplicate-Invoice Shield Triggered — Commit Blocked:** {dup_info['reason']}")
-                        allow_dup_chk = st.checkbox("⚠️ Override Duplicate Guard & Force Re-Commit Anyway", value=False, key="t7_ovr_dup_chk")
+                        if dup_info.get("is_po_only_split_shipment"):
+                            st.warning(
+                                f"📦 **Split / Direct-Ship Delivery on Existing PO Detected:** {dup_info['reason']} "
+                                "*(New Invoice # / Order # detected — likely a legitimate split or direct-ship delivery sharing your hotel PO #!)*"
+                            )
+                            allow_dup_chk = st.checkbox("✅ Confirm Split / Direct-Ship Delivery on Existing PO & Allow Commit", value=False, key="t7_ovr_dup_chk")
+                        else:
+                            st.error(f"🛑 **3-Gate Duplicate-Invoice Shield Triggered — Commit Blocked:** {dup_info['reason']}")
+                            allow_dup_chk = st.checkbox("⚠️ Override Duplicate Guard & Force Re-Commit Anyway", value=False, key="t7_ovr_dup_chk")
 
-                    # Interactive Staging & BirchStreet GL Coding Table (Multi-Line Checkboxes + Inline GL Dropdown)
+                    # Interactive Staging & BirchStreet GL Coding Table (Multi-Line Checkboxes + Inline GL Dropdown + 3-Point Side-by-Side Pricing)
                     _prev_df_raw = pd.DataFrame(stg_bundle["preview_rows"])
                     if not _prev_df_raw.empty:
                         if "GL Account" not in _prev_df_raw.columns:
                             _prev_df_raw["GL Account"] = _prev_df_raw.get("BirchStreet GL", "")
-                        _prev_df_edit = _prev_df_raw.copy()
+                        _prev_df_edit = _prev_df_raw.copy().reset_index(drop=True)
                         _prev_df_edit.insert(0, "Select", False)
-                        _pref_order = ["Select", "Action", "PO #", "SKU", "Item", "GL Account", "Qty", "New ($)", "Ext. Total ($)", "Purveyor", "BirchStreet GL", "P&L Bucket"]
+                        _pref_order = [
+                            "Select", "Action", "PO #", "SKU", "Item", "Brand", "GL Account",
+                            "Qty", "MTD Base ($)", "30d Avg ($)", "Old ($)", "New ($)", "Δ %", "vs. Avg %", "Ext. Total ($)",
+                            "Purveyor", "BirchStreet GL", "P&L Bucket",
+                        ]
                         _ordered_cols = [c for c in _pref_order if c in _prev_df_edit.columns] + [c for c in _prev_df_edit.columns if c not in _pref_order]
                         _prev_df_edit = _prev_df_edit[_ordered_cols]
                         _locked_cols = [c for c in _prev_df_edit.columns if c not in ("Select", "GL Account")]
@@ -11200,18 +11239,30 @@ with main_work_col:
                             disabled=_locked_cols,
                             column_config={
                                 "Select": st.column_config.CheckboxColumn("☑", help="Check multiple lines to bulk-assign a BirchStreet GL below", width="small"),
-                                "GL Account": st.column_config.SelectboxColumn("GL Account (Editable)", options=_gl_opts_inv, width="large", help="Pick any 2-Tier Hotel GL (e.g., 650 — Retail vs 260 — Food 11)"),
+                                "GL Account": st.column_config.SelectboxColumn("GL Account (Editable)", options=_gl_opts_inv, width="large", help="Pick any 2-Tier Hotel GL (e.g., 650 — Retail, 260 — Food 11, or 🚚 Delivery / Freight Expense)"),
+                                "MTD Base ($)": st.column_config.NumberColumn("MTD Base ($)", format="$%.2f"),
+                                "30d Avg ($)": st.column_config.NumberColumn("30d Avg ($)", format="$%.2f", help="Quantity-weighted rolling 30-day average unit price across committed deliveries."),
+                                "Old ($)": st.column_config.NumberColumn("Old ($)", format="$%.2f"),
+                                "New ($)": st.column_config.NumberColumn("New ($)", format="$%.2f"),
+                                "Δ %": st.column_config.NumberColumn("Δ %", format="%+.1f%%"),
+                                "vs. Avg %": st.column_config.NumberColumn("vs. Avg %", format="%+.1f%%", help="Today's invoice price compared against your quantity-weighted 30-day average."),
+                                "Ext. Total ($)": st.column_config.NumberColumn("Ext. Total ($)", format="$%.2f"),
                             },
                             key=f"t7_gl_stage_editor_{_gl_batch_sig[:18]}_{_gl_ed_rev}",
                         )
                         _inline_changed = False
                         _staged_gl_cur = {str(x["sku"]).strip(): str(x.get("gl_label", "")) for x in stg_bundle["staged_updates"]}
+                        for _d_ov_sk, _d_ov_lbl in _cur_gl_ov.items():
+                            if _d_ov_lbl == DELIVERY_FEE_GL_OPTION_LABEL:
+                                _staged_gl_cur[_d_ov_sk] = DELIVERY_FEE_GL_OPTION_LABEL
                         _checked_skus: List[str] = []
                         for _, _er in _ed_prev_df.iterrows():
                             _act_s = str(_er.get("Action", ""))
-                            if _act_s.startswith(("💳", "🚚")):
+                            if _act_s.startswith("💳"):
                                 continue
                             _sk_e = str(_er.get("SKU", "")).strip()
+                            if _act_s.startswith("🚚") and _sk_e not in _cur_gl_ov:
+                                continue
                             if bool(_er.get("Select", False)) and _sk_e:
                                 _checked_skus.append(_sk_e)
                             _picked_lbl = str(_er.get("GL Account", "")).strip()
@@ -11286,12 +11337,14 @@ with main_work_col:
                     _cul_food_pretax = float(tx_s.get("culinary_food_pretax_subtotal", tx_s.get("food_pretax_subtotal", 0.0)) or 0.0)
                     _retail_mkt_pretax = float(tx_s.get("retail_market_pretax_subtotal", 0.0) or 0.0)
                     _deliv_incl_gl260 = float(tx_s.get("delivery_fees_total", 0.0) or 0.0)
+                    _rooms_comp_pretax = float(tx_s.get("rooms_comp_pretax_subtotal", 0.0) or 0.0)
                     _net_food_inv_add = round(max(0.0, _cul_food_pretax - float(tx_s.get("credit_memos_total", 0.0) or 0.0)), 2)
                     if _net_food_inv_add > 0:
                         _ret_note = f" • Excludes ${_retail_mkt_pretax:,.2f} coded to Retail 650" if _retail_mkt_pretax > 0 else ""
+                        _rm_note = f" • Excludes ${_rooms_comp_pretax:,.2f} coded to Rooms 200" if _rooms_comp_pretax > 0 else ""
                         _deliv_note = f" • Incl. ${_deliv_incl_gl260:,.2f} tracked delivery fee(s) in GL 260" if _deliv_incl_gl260 > 0 else ""
                         _feed_mtd_cogs_chk = st.checkbox(
-                            f"📈 Add Culinary Food COGS (+${_net_food_inv_add:,.2f}) to Live MTD Verified COGS (Feeds Live Pilot Ending FC %{_deliv_note}{_ret_note} — leave unchecked for prior-month historical drops)",
+                            f"📈 Add Culinary Food COGS (+${_net_food_inv_add:,.2f}) to Live MTD Verified COGS (Feeds Live Pilot Ending FC %{_deliv_note}{_ret_note}{_rm_note} — leave unchecked for prior-month historical drops)",
                             value=False,
                             key="t7_feed_mtd_cogs_chk",
                         )
@@ -11997,10 +12050,20 @@ with main_work_col:
 
         # Row 3: 4 Verified Operational Value Counters
         vc1, vc2, vc3, vc4 = st.columns(4, gap="small")
-        ps_metric(vc1, ">5% Spikes Caught", f"${roi_sum['counters']['price_spikes_caught_dollars']:,.2f}")
+        ps_metric(vc1, "Above-Avg Spikes Caught", f"${roi_sum['counters']['price_spikes_caught_dollars']:,.2f}")
         ps_metric(vc2, "Packet Case Savings", f"${roi_sum['counters']['packet_case_consolidation_saved_dollars']:,.2f}")
         ps_metric(vc3, "++ Rev Distortion", f"${roi_sum['counters']['inclusive_phantom_rev_stripped_dollars']:,.2f}")
         ps_metric(vc4, "Chef Hours Reclaimed", f"{roi_sum['counters']['chef_hours_reclaimed']:.1f} hrs")
+
+        # Transparent Side-by-Side Spikes vs. Market Drops Proof Strip (Zero Inflated Stats!)
+        _drops_rel_usd = float(roi_sum["counters"].get("price_drops_relief_dollars", 0.0) or 0.0)
+        _drops_rel_cnt = int(roi_sum["counters"].get("price_drops_count", 0) or 0)
+        st.caption(
+            f"📊 **Transparent Price Telemetry (Zero Rebound Double-Counting):** "
+            f"🔺 **`${roi_sum['counters']['price_spikes_caught_dollars']:,.2f}`** Above-30d-Avg Spike Exposure  •  "
+            f"🟢 **`-${_drops_rel_usd:,.2f}`** Verified Market Drops / Relief (`{_drops_rel_cnt}` drop(s))  •  "
+            f"👨‍🍳 Chef Desk Benchmark: **`${roi_sum['salaried_chef_hourly_equiv']:.2f}/hr`** (`${roi_sum['reclaimed_labor_dollars']:,.0f}` equiv.)"
+        )
 
         # Row 4: Clean Export Bar
         if live_pkt_fc_mem is not None:

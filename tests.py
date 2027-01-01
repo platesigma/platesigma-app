@@ -7230,5 +7230,221 @@ Poached Pear Spice Cake"""
         self.assertEqual(mock_db["ingredients"][0]["department"], "Produce & Fresh")
         self.assertEqual(mock_db["ingredients"][1]["department"], NON_FOOD_DEPARTMENT)
 
+
+    def test_134_v103e_pantry_alpha_default_insight_mode_and_clean_reset_index(self):
+        """v1.0.3e: Pantry defaults to Alphabetical A->Z, supports Insight Mode (biggest price moves first), and resets pandas index cleanly (no 0,1,2... column)."""
+        import pandas as pd
+        from models import PANTRY_SORT_OPTIONS, sort_pantry_dataframe
+
+        df_raw = pd.DataFrame(
+            [
+                {"sku": "760900", "name": "SPICE, PPKA SPN", "department": "Dry Goods, Pantry & Spices", "canonical_family": "Spices", "_mom_pct_num": 0.0, "_mom_dollar_num": 0.0},
+                {"sku": "10173", "name": "BERRY STRAWBERRY 8/1LB", "department": "Produce & Fresh", "canonical_family": "Fruit - Fresh", "_mom_pct_num": -37.4, "_mom_dollar_num": -22.36},
+                {"sku": "2721173", "name": "CHICKEN, WING 1&2JT", "department": "Center-of-Plate Proteins", "canonical_family": "Poultry - Chicken", "_mom_pct_num": 7.5, "_mom_dollar_num": 6.40},
+                {"sku": "11082", "name": "TOMATO 2 LAYER 5X6", "department": "Produce & Fresh", "canonical_family": "Vegetables & Greens", "_mom_pct_num": 46.9, "_mom_dollar_num": 26.03},
+            ],
+            index=[10, 25, 42, 99],
+        )
+
+        df_az = sort_pantry_dataframe(df_raw, sort_by=PANTRY_SORT_OPTIONS[0])
+        self.assertEqual(list(df_az["name"]), ["BERRY STRAWBERRY 8/1LB", "CHICKEN, WING 1&2JT", "SPICE, PPKA SPN", "TOMATO 2 LAYER 5X6"])
+        self.assertEqual(list(df_az.index), [0, 1, 2, 3])
+
+        df_ins = sort_pantry_dataframe(df_raw, sort_by="📊 Insight Mode (Biggest Price Moves)")
+        self.assertEqual(list(df_ins["sku"]), ["11082", "10173", "2721173", "760900"])
+        self.assertEqual(list(df_ins.index), [0, 1, 2, 3])
+
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "app.py"), "r", encoding="utf-8") as fa:
+            app_src = fa.read()
+        self.assertIn("sort_pantry_dataframe(", app_src)
+        self.assertIn('"Sort Pantry By:"', app_src)
+
+
+    def test_135_v103e_qty_weighted_30d_avg_boomerang_zero_fluff_telemetry_and_4175_benchmark(self):
+        """v1.0.3e: Quantity-weighted 30d Avg smooths produce boomerangs, anchors Spike Telemetry strictly above 30d Avg, tracks Drops side-by-side, and uses $41.75/hr."""
+        import pandas as pd
+        from db import init_db
+        from models import (
+            stage_batch_invoice_dataframe,
+            commit_staged_batch_invoices,
+            get_pilot_roi_telemetry_summary,
+        )
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        db_t["ingredients"] = []
+        db_t["price_history"] = []
+        db_t["sku_purchase_ledger"] = []
+        db_t["committed_invoice_registry"] = []
+        db_t["settings"]["pilot_roi_ledger"] = None
+
+        d1 = pd.DataFrame([{"Invoice #": "1001", "PO #": "PO664-1", "Invoice Date": "2026-12-05", "SKU": "10173", "Item Description": "BERRY STRAWBERRY 8/1LB", "Pack/Size": "8/1 LB", "Qty": 3.0, "Invoice Price": 47.27}])
+        s1 = stage_batch_invoice_dataframe(db_t, d1, "GoFresh", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        commit_staged_batch_invoices(db_t, s1["staged_updates"], "GoFresh", po_numbers=["PO664-1"], invoice_numbers=["1001"])
+
+        d2 = pd.DataFrame([{"Invoice #": "1002", "PO #": "PO664-2", "Invoice Date": "2026-12-12", "SKU": "10173", "Item Description": "BERRY STRAWBERRY 8/1LB", "Pack/Size": "8/1 LB", "Qty": 3.0, "Invoice Price": 59.75}])
+        s2 = stage_batch_invoice_dataframe(db_t, d2, "GoFresh", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertAlmostEqual(s2["preview_rows"][0]["30d Avg ($)"], 47.27, places=2)
+        c2 = commit_staged_batch_invoices(db_t, s2["staged_updates"], "GoFresh", po_numbers=["PO664-2"], invoice_numbers=["1002"])
+        self.assertAlmostEqual(c2["spike_dollars_caught"], 12.48, places=2)
+
+        d3 = pd.DataFrame([{"Invoice #": "1003", "PO #": "PO664-3", "Invoice Date": "2026-12-18", "SKU": "10173", "Item Description": "BERRY STRAWBERRY 8/1LB", "Pack/Size": "8/1 LB", "Qty": 3.0, "Invoice Price": 37.39}])
+        s3 = stage_batch_invoice_dataframe(db_t, d3, "GoFresh", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertAlmostEqual(s3["preview_rows"][0]["30d Avg ($)"], 53.51, places=2)
+        c3 = commit_staged_batch_invoices(db_t, s3["staged_updates"], "GoFresh", po_numbers=["PO664-3"], invoice_numbers=["1003"])
+        self.assertEqual(c3["drop_count"], 1)
+        self.assertAlmostEqual(c3["drop_relief_dollars"], 16.12, places=2)
+
+        d4 = pd.DataFrame([{"Invoice #": "1004", "PO #": "PO664-4", "Invoice Date": "2026-12-24", "SKU": "10173", "Item Description": "BERRY STRAWBERRY 8/1LB", "Pack/Size": "8/1 LB", "Qty": 3.0, "Invoice Price": 47.27}])
+        s4 = stage_batch_invoice_dataframe(db_t, d4, "GoFresh", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertTrue(s4["preview_rows"][0]["Action"].startswith("🚨 SPIKE +26.4%"))
+        self.assertAlmostEqual(s4["preview_rows"][0]["30d Avg ($)"], 48.14, places=2)
+        c4 = commit_staged_batch_invoices(db_t, s4["staged_updates"], "GoFresh", po_numbers=["PO664-4"], invoice_numbers=["1004"])
+        self.assertAlmostEqual(c4["spike_dollars_caught"], 0.0, places=2)
+
+        roi = get_pilot_roi_telemetry_summary(db_t)
+        self.assertAlmostEqual(roi["counters"]["price_spikes_caught_dollars"], 12.48, places=2)
+        self.assertAlmostEqual(roi["counters"]["price_drops_relief_dollars"], 16.12, places=2)
+        self.assertEqual(roi["counters"]["price_drops_count"], 1)
+        self.assertAlmostEqual(roi["salaried_chef_hourly_equiv"], 41.75, places=2)
+
+
+    def test_136_v103e_sysco_l1_catchweight_backsolve_native_purveyor_lock_and_gofresh_header_regex(self):
+        """v1.0.3e: Sysco Cell L1 solves exact Beef Tenderloin catch-weight ($1,027.25 / ~78.54 lb) & locks Purveyor=Sysco even if dropdown is GoFresh; GoFresh extracts numeric Invoice # cleanly."""
+        from db import init_db
+        from models import (
+            apply_doubletree_downtown_gl_preset,
+            load_invoice_spreadsheet_dataframe,
+            stage_batch_invoice_dataframe,
+            _extract_digital_pdf_header_metadata,
+        )
+
+        sysco_cw_csv = (
+            "H,O0601,26,972124,Dec 03 2026,########,N,PO664-4199,2802547,2802547,1506.38,18,DELIVERED\n"
+            "F,SUPC,Case Qty,Split Qty,Cust #,Pack/Size,Brand,Description,Mfr #,Per Lb,Case $,Each $\n"
+            "P,6753693,2,0,,6/6#UP,RNCHGRL,Beef Tenderloin Peeled Side Muscle On Namp 189 Usda,,Y,13.08,\n"
+            "P,2184848,3,0,,24/16 OZ,MONSTR,Drink Energy Zero Ultra,,N,51.36,\n"
+            "P,7199866,1,0,,12/12 CT,WHLFIMP,Egg Hardcooked Cgfree Hard Pk,,N,42.81,\n"
+            "P,1995125,1,0,,12/3 LB,MORTON,Salt Kosher Flake,,N,39.37,MARKET\n"
+            "P,5376686,1,0,,4/1 GAL,LOG CBN,Syrup Pancake,,N,37.87,\n"
+            "P,8492330,10,0,,24/20OZ,AQUAFIN,Water Purified Bottle In Pet Plastic Bottle Loose Dw,,N,20.5,\n"
+        ).encode("utf-8")
+
+        df_s, mode = load_invoice_spreadsheet_dataframe(sysco_cw_csv, "Dec 03 2026 03_15 PM.csv")
+        self.assertEqual(mode, "Sysco Shop H/F/P CSV")
+        beef_r = df_s[df_s["SKU"] == "6753693"].iloc[0]
+        self.assertEqual(beef_r["Pricing Mode"], "Per LB")
+        self.assertAlmostEqual(float(beef_r["Invoice Price"]), 13.08, places=2)
+        self.assertAlmostEqual(float(beef_r["Catch Weight Ext ($)"]), 1027.25, places=2)
+        self.assertAlmostEqual(float(beef_r["Est. Catch Wt (lb)"]), 78.54, places=2)
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        apply_doubletree_downtown_gl_preset(db_t)
+        stg = stage_batch_invoice_dataframe(db_t, df_s, "GoFresh", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertTrue(all(x["vendor"] == "Sysco" for x in stg["staged_updates"]))
+        self.assertAlmostEqual(stg["tax_summary"]["estimated_invoice_total_with_tax"], 1506.38, places=2)
+        by_sk = {x["sku"]: x for x in stg["staged_updates"]}
+        self.assertEqual(by_sk["2184848"]["gl_dept_code"], "650")
+        self.assertEqual(by_sk["8492330"]["gl_dept_code"], "260")
+
+        gf_merged_hdr = [
+            "GoFresh Produce  Invoice Date",
+            "1691 N 161st E Ave  02749812 Dec. 18, 2026",
+            "Order no. Order date Cust. no. PO no.",
+            "CATGUR Dec. 18, 2026 9999 PO664-4222",
+        ]
+        meta_gf = _extract_digital_pdf_header_metadata(gf_merged_hdr)
+        self.assertEqual(meta_gf["invoice_number"], "02749812")
+        self.assertEqual(meta_gf["order_number"], "CATGUR")
+        self.assertEqual(meta_gf["invoice_date"], "2026-12-18")
+
+
+    def test_137_v103e_gl_rules_20oz_soda_thermal_tape_delivery_del_and_rooms_200_split(self):
+        """v1.0.3e: 20oz bottled sodas -> 650 Retail, 12oz cans/BIBs -> 260 Food, thermal tape -> Operating Supplies, Del -> Delivery Fee + Editable GL Delivery option + 200 Rooms KPI split."""
+        import pandas as pd
+        from db import init_db
+        from models import (
+            NON_FOOD_DEPARTMENT,
+            DELIVERY_FEE_GL_OPTION_LABEL,
+            apply_doubletree_downtown_gl_preset,
+            is_delivery_or_freight_fee_line,
+            get_invoice_gl_account_options,
+            stage_batch_invoice_dataframe,
+            apply_invoice_gl_overrides_to_stage_bundle,
+        )
+
+        self.assertTrue(is_delivery_or_freight_fee_line("Del"))
+        self.assertTrue(is_delivery_or_freight_fee_line("Del."))
+        self.assertTrue(is_delivery_or_freight_fee_line("Deliv Fee"))
+        self.assertTrue(is_delivery_or_freight_fee_line("Frt"))
+        self.assertFalse(is_delivery_or_freight_fee_line("HAM, DELI SLICED SMOKED"))
+        self.assertFalse(is_delivery_or_freight_fee_line("APPLE, RED DELICIOUS 100CT"))
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        apply_doubletree_downtown_gl_preset(db_t)
+
+        df_mix = pd.DataFrame([
+            {"Invoice #": "51001", "PO #": "PO664-5100", "SKU": "1859297", "Item Description": "DRINK, SODA DR PPR CAN", "Pack/Size": "24/12 OZ", "Qty": 1.0, "Invoice Price": 18.50},
+            {"Invoice #": "51001", "PO #": "PO664-5100", "SKU": "2996874", "Item Description": "DRINK, SODA COLA DIET COKE BTL", "Pack/Size": "24/20 OZ", "Qty": 1.0, "Invoice Price": 34.00},
+            {"Invoice #": "51001", "PO #": "PO664-5100", "SKU": "9100222", "Item Description": "PAPER, ROLL THERMAL 3-1/8X230 REGISTER TAPE", "Pack/Size": "50/1 EA", "Qty": 1.0, "Invoice Price": 68.00},
+            {"Invoice #": "51001", "PO #": "PO664-5100", "SKU": "7168721", "Item Description": "DOUBLETREE SIGNATURE WELCOME COOKIE DOUGH", "Pack/Size": "150/2.25 OZ", "Qty": 2.0, "Invoice Price": 82.05},
+            {"Invoice #": "51001", "PO #": "PO664-5100", "SKU": "TB-106", "Item Description": "Del", "Pack/Size": "1 EA", "Qty": 1.0, "Invoice Price": 5.00},
+            {"Invoice #": "51001", "PO #": "PO664-5100", "SKU": "TB-199", "Item Description": "MISC TICKET LINE", "Pack/Size": "1 EA", "Qty": 1.0, "Invoice Price": 10.00},
+        ])
+        stg = stage_batch_invoice_dataframe(db_t, df_mix, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        by_sk = {x["sku"]: x for x in stg["staged_updates"]}
+
+        self.assertEqual(by_sk["1859297"]["gl_code"], "26006072500.000")
+        self.assertEqual(by_sk["2996874"]["gl_code"], "65006072500.000")
+        self.assertEqual(by_sk["9100222"]["gl_code"], "26006255000.000")
+        self.assertEqual(by_sk["9100222"]["department"], NON_FOOD_DEPARTMENT)
+        self.assertEqual(by_sk["7168721"]["gl_dept_code"], "200")
+        self.assertAlmostEqual(stg["tax_summary"]["rooms_comp_pretax_subtotal"], 164.10, places=2)
+        self.assertAlmostEqual(stg["tax_summary"]["food_pretax_subtotal"], 62.50, places=2)
+        self.assertAlmostEqual(stg["tax_summary"]["delivery_fees_total"], 5.00, places=2)
+
+        gl_opts, _ = get_invoice_gl_account_options(db_t)
+        self.assertIn(DELIVERY_FEE_GL_OPTION_LABEL, gl_opts)
+        stg_ov = apply_invoice_gl_overrides_to_stage_bundle(db_t, stg, {"TB-199": DELIVERY_FEE_GL_OPTION_LABEL})
+        self.assertAlmostEqual(stg_ov["tax_summary"]["delivery_fees_total"], 15.00, places=2)
+        self.assertNotIn("TB-199", [x["sku"] for x in stg_ov["staged_updates"]])
+        tb199_prev = next(p for p in stg_ov["preview_rows"] if p["SKU"] == "TB-199")
+        self.assertEqual(tb199_prev["Action"], "🚚 DELIVERY FEE (Tracked)")
+
+
+    def test_138_v103e_split_shipment_soft_flag_and_watchlist_cumulative_30d_creep_rank(self):
+        """v1.0.3e: PO-only overlap with new Invoice # sets is_po_only_split_shipment=True; Top 5 Watchlist ranks creep by cumulative 30d dollar jump."""
+        import pandas as pd
+        from db import init_db
+        from models import (
+            stage_batch_invoice_dataframe,
+            commit_staged_batch_invoices,
+            get_top5_morning_price_watchlist,
+        )
+
+        db_t = init_db(sandbox_mode=False, db_path=self.pilot_db_path)
+        db_t["committed_invoice_registry"] = []
+        d1 = pd.DataFrame([{"Invoice #": "4721001", "Order #": "358001", "PO #": "PO664-4243", "SKU": "2721173", "Item Description": "CHICKEN, WING 1&2JT RNDM JUMBO", "Pack/Size": "4/10 LB", "Qty": 1.0, "Invoice Price": 100.00}])
+        s1 = stage_batch_invoice_dataframe(db_t, d1, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        commit_staged_batch_invoices(db_t, s1["staged_updates"], "US Foods", po_numbers=["PO664-4243"], invoice_numbers=["4721001"], order_numbers=["358001"])
+
+        d_split = pd.DataFrame([{"Invoice #": "4721026", "Order #": "358945", "PO #": "PO664-4243", "SKU": "2721173", "Item Description": "CHICKEN, WING 1&2JT RNDM JUMBO", "Pack/Size": "4/10 LB", "Qty": 1.0, "Invoice Price": 102.00}])
+        s_split = stage_batch_invoice_dataframe(db_t, d_split, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertTrue(s_split["duplicate_check"]["is_duplicate"])
+        self.assertTrue(s_split["duplicate_check"]["is_po_only_split_shipment"])
+
+        d_hard = pd.DataFrame([{"Invoice #": "4721001", "Order #": "358001", "PO #": "PO664-4243", "SKU": "2721173", "Item Description": "CHICKEN, WING 1&2JT RNDM JUMBO", "Pack/Size": "4/10 LB", "Qty": 1.0, "Invoice Price": 100.00}])
+        s_hard = stage_batch_invoice_dataframe(db_t, d_hard, "US Foods", "SKU", "Item Description", "Pack/Size", "Invoice Price", po_col="PO #")
+        self.assertTrue(s_hard["duplicate_check"]["is_duplicate"])
+        self.assertFalse(s_hard["duplicate_check"]["is_po_only_split_shipment"])
+
+        db_t["price_history"] = [
+            {"date": "2026-12-28", "sku": "2721173", "name": "CHICKEN, WING 1&2JT RNDM JUMBO", "vendor": "US Foods", "old_price": 105.50, "new_price": 107.50, "anchor_30d_price": 100.00, "pct_change": 1.9, "creep_30d_pct": 7.5}
+        ]
+        wl = get_top5_morning_price_watchlist(db_t, top_n=5)
+        wing_wl = next(r for r in wl if r["SKU"] == "2721173")
+        self.assertAlmostEqual(wing_wl["Old ($)"], 100.00, places=2)
+        self.assertAlmostEqual(wing_wl["New ($)"], 107.50, places=2)
+        self.assertIn("(30d Creep)", wing_wl["Jump (%)"])
+
 if __name__ == "__main__":
     unittest.main()

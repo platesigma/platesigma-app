@@ -252,6 +252,7 @@ def _enrich_and_migrate_payload(data: Dict[str, Any], allow_seed_merge: bool = T
     data.setdefault("sub_recipes", [])
     data.setdefault("plated_recipes", [])
     data.setdefault("price_history", [])
+    data.setdefault("sku_purchase_ledger", [])
     data.setdefault("credit_memo_ledger", [])
     data.setdefault("beo_pipeline", [])
     data.setdefault("beo_packet_snapshots", [])

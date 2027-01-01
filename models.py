@@ -613,7 +613,14 @@ def classify_ingredient_taxonomy_v3(name: str, vendor: str = "", pack_str: str =
                 sub, spec = "Portion Cups, Beverage Cups & Lids", "Disposable Cup / Lid"
             return NON_FOOD_DEPARTMENT, "Paper, To-Go Boxes & Disposables", sub, spec
 
-        # G) Smallwares & Kitchen Equipment (GL 7340-01)
+        # G) Smallwares, Kitchen Equipment & POS Thermal Register Tape (GL 7340-01 / Operating Supplies F11)
+        if any(k in n for k in [
+            "thermal paper", "thermal tape", "thermal roll", "paper, roll thermal", "paper, thermal",
+            "receipt paper", "receipt tape", "register tape", "register roll", "pos paper", "pos roll",
+            "tape, thermal", "tape, reg", "bond roll", "credit card paper", "guest check",
+        ]):
+            return NON_FOOD_DEPARTMENT, "Smallwares & Equipment", "POS & Register Supplies", "Thermal Receipt Tape"
+
         if (
             lead_noun in {"pan", "tong", "tongs", "ladle", "spatula", "thermometer", "cambro", "board", "insert", "chafer"}
             or any(k in n for k in ["hotel pan", "steamtable pan", "sheet pan", "cutting board", "squeeze bottle", "portion scoop", "disher", "bus tub", "food pan"])
@@ -6126,6 +6133,9 @@ def resolve_birchstreet_gl(
             "can liner", "liner, can", "trash liner", "liner, trash", "liner, trsh", "garbage bag", "bag, trash", "bag, trsh", "bag, garb",
             "paper towel", "towel, papr", "towel, paper", "towel, ctrpl", "centerpull",
             "glove", "nitrile", "vinyl glove", "poly glove", "hairnet", "beardnet",
+            "thermal paper", "thermal tape", "thermal roll", "paper, roll thermal", "paper, thermal",
+            "receipt paper", "receipt tape", "register tape", "register roll", "pos paper", "pos roll",
+            "tape, thermal", "tape, reg", "guest check",
         ]) and not any(gk in item_blob for gk in ["clamshell", "hinged", "cutlery", "cup", "lid", "straw", "napkin"])
         _is_warewash_only = any(k in item_blob for k in ["dishwashing", "rinse aid", "dish machine", "presoak", "warewash", "dish detergent"])
         _is_general_cleaning = (
@@ -6155,6 +6165,35 @@ def resolve_birchstreet_gl(
     elif dept == "Bar: Mixers & Garnish":
         target_anchor = "Beverage — Bar Mixers"
     else:
+        # v1.0.3e: Auto-route 20 oz Bottled Sodas & Energy Drinks (e.g., Monster 24/16 OZ, Pepsi/Coke 24/20 OZ)
+        # to `650 — Retail | Cost of Food RS` when present, while keeping 12 oz Cans & BIBs on `260 — Food 11`
+        # and leaving Bottled Water (Aquafina) unforced so chefs can code water per invoice (Banquets vs. Retail)!
+        _retail_food_row = by_id.get("dt_650_food_rs") or next(
+            (r for r in gl_rows if str(r.get("gl_dept_code", "")).strip() == "650" and "food" in r["gl_name"].lower()),
+            None,
+        )
+        if _retail_food_row is not None:
+            _pk_low = str(ing.get("pack_size_str", "") or "").lower()
+            _brand_low = str(ing.get("brand", "") or "").lower()
+            _bev_blob = f"{item_blob} {_pk_low} {_brand_low}"
+            _is_water_guard = any(wk in _bev_blob for wk in ("water", "aquafina", "aquafin", "dasani", "evian", "fiji", "perrier", "pellegrino", "club soda", "tonic"))
+            _is_can_or_bib = bool(
+                re.search(r"\b(?:can|cans|bib|bag[-\s]?in[-\s]?box|12\s*oz|7\.5\s*oz|5\s*gal|2\.5\s*gal|3\s*gal)\b", _bev_blob)
+                or "/12 oz" in _bev_blob or "/12oz" in _bev_blob
+            )
+            _is_energy_drink = (not _is_water_guard) and any(
+                ek in _bev_blob for ek in ("energy", "monstr", "monster", "red bull", "redbull", "celsius", "alani", "rockstar", "bang energy", "reign", "5-hour", "5 hour")
+            )
+            _is_soda_item = (not _is_water_guard) and (not _is_can_or_bib) and any(
+                sk in _bev_blob for sk in ("soda", "cola", "coke", "pepsi", "sprite", "dr pepper", "dr ppr", "mtn dew", "mountain dew", "fanta", "sunkist", "root beer", "starry", "7up", "7-up", "ginger ale", "sierra mist", "lmn lime", "lemon lime")
+            )
+            _is_20oz_or_btl_soda = _is_soda_item and (
+                bool(re.search(r"(?:\b|/)20\s*oz\b", _bev_blob))
+                or bool(re.search(r"\b(?:btl|bottle|bottles|plst\s+btl|pet\s+btl)\b", _bev_blob))
+            )
+            if _is_energy_drink or _is_20oz_or_btl_soda:
+                override_code = str(ing.get("custom_gl_override", "")).strip()
+                return _retail_food_row["gl_name"], (override_code or _retail_food_row["gl_code"]), _retail_food_row["account_type"]
         target_anchor = "Food COGS (All Culinary)"
 
     matched_row = (
@@ -6682,6 +6721,7 @@ def reset_property_to_clean_slate(
     db_data["fireline_checkoffs"] = {}
     db_data["banquet_waste_logs"] = []
     db_data["price_history"] = []
+    db_data["sku_purchase_ledger"] = []
     db_data["committed_invoice_registry"] = []
     db_data["chef_expense_runs"] = []
     db_data["credit_memo_ledger"] = []
@@ -6784,6 +6824,120 @@ def get_rolling_price_creep_anchor(
     return {
         "anchor_30d_price": round(float(matching_hist[0][1]), 2),
         "prior_steps_30d": len(matching_hist),
+    }
+
+
+def get_sku_30d_pricing_stats(
+    db_data: Dict[str, Any],
+    sku: str,
+    current_vault_price: float,
+    *,
+    rolling_window_days: int = 30,
+    fast_creep_days: int = 14,
+    ref_dt: Optional[datetime] = None,
+    batch_ledger_events: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """
+    v1.0.3e 3-Point Pricing Lens + Quantity-Weighted Rolling 30-Day Average + 14-Day Fast-Creep:
+      1) `mtd_base_price`: Earliest committed unit price inside the current calendar month (1st -> ref_dt),
+         falling back cleanly to `anchor_30d_price` / `current_vault_price`.
+      2) `avg_30d_price`: Quantity-weighted rolling 30-day average (`sum(qty * unit_price) / sum(qty)`)
+         across `sku_purchase_ledger` + intra-batch deliveries (falling back to `price_history` + `current_vault_price`
+         on older DBs so Day 1 already reflects prior December invoices!).
+      3) `anchor_30d_price` / `prior_steps_30d` AND `anchor_14d_price` / `prior_steps_14d` anchored strictly
+         to the invoice's printed date (`ref_dt`).
+    """
+    ref_d = (ref_dt or datetime.now()).date()
+    win_days = max(1, int(rolling_window_days or 30))
+    cutoff_30 = ref_d - timedelta(days=win_days)
+    cutoff_14 = ref_d - timedelta(days=max(1, int(fast_creep_days or 14)))
+    month_start = ref_d.replace(day=1)
+    sk_clean = str(sku or "").strip()
+    cur_v = round(float(current_vault_price or 0.0), 2)
+
+    c30 = get_rolling_price_creep_anchor(
+        db_data, sk_clean, cur_v, rolling_window_days=win_days, ref_dt=ref_dt
+    )
+    c14 = get_rolling_price_creep_anchor(
+        db_data, sk_clean, cur_v, rolling_window_days=max(1, int(fast_creep_days or 14)), ref_dt=ref_dt
+    )
+
+    # Collect trailing 30-day purchase ledger rows (including unchanged deliveries!)
+    ledger_pts: List[Tuple[Any, float, float]] = []
+    mtd_pts: List[Tuple[Any, float]] = []
+
+    def _ingest_ledger_row(ev: Dict[str, Any]) -> None:
+        if str(ev.get("sku", sk_clean)).strip() != sk_clean:
+            return
+        dt_norm = _normalize_invoice_date_string(str(ev.get("date", "") or ""))
+        if not dt_norm:
+            return
+        try:
+            ev_d = datetime.strptime(dt_norm, "%Y-%m-%d").date()
+        except ValueError:
+            return
+        u_p = float(ev.get("unit_price", ev.get("price", 0.0)) or 0.0)
+        q_v = float(ev.get("qty", 1.0) or 1.0)
+        if u_p <= 0.0:
+            return
+        if cutoff_30 <= ev_d <= ref_d:
+            ledger_pts.append((ev_d, max(0.01, q_v), u_p))
+        if month_start <= ev_d <= ref_d:
+            mtd_pts.append((ev_d, u_p))
+
+    for ev in (db_data.get("sku_purchase_ledger") or []):
+        _ingest_ledger_row(ev)
+    for ev in (batch_ledger_events or []):
+        _ingest_ledger_row(ev)
+
+    # Also inspect price_history for MTD Base & fallback average on pre-v1.0.3e DBs
+    hist_pts_30: List[Tuple[Any, float]] = []
+    for h in (db_data.get("price_history") or []):
+        if str(h.get("sku", "")).strip() != sk_clean:
+            continue
+        dt_norm = _normalize_invoice_date_string(str(h.get("date", "") or ""))
+        if not dt_norm:
+            continue
+        try:
+            h_d = datetime.strptime(dt_norm, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        op = float(h.get("old_price", 0.0) or 0.0)
+        np = float(h.get("new_price", 0.0) or 0.0)
+        if cutoff_30 <= h_d <= ref_d:
+            if not hist_pts_30 and op > 0:
+                hist_pts_30.append((h_d, op))
+            if np > 0:
+                hist_pts_30.append((h_d, np))
+        if month_start <= h_d <= ref_d:
+            if op > 0:
+                mtd_pts.append((h_d, op))
+            elif np > 0:
+                mtd_pts.append((h_d, np))
+
+    if ledger_pts:
+        tot_qty = sum(q for _, q, _ in ledger_pts)
+        tot_spend = sum(q * p for _, q, p in ledger_pts)
+        avg_30d = round(tot_spend / tot_qty, 2) if tot_qty > 0 else cur_v
+    elif hist_pts_30:
+        avg_30d = round(sum(p for _, p in hist_pts_30) / float(len(hist_pts_30)), 2)
+    else:
+        avg_30d = cur_v
+
+    if mtd_pts:
+        mtd_pts.sort(key=lambda x: x[0])
+        mtd_base = round(float(mtd_pts[0][1]), 2)
+    else:
+        mtd_base = round(float(c30["anchor_30d_price"] or cur_v), 2)
+
+    return {
+        "mtd_base_price": mtd_base,
+        "avg_30d_price": avg_30d,
+        "anchor_30d_price": round(float(c30["anchor_30d_price"] or cur_v), 2),
+        "prior_steps_30d": int(c30["prior_steps_30d"]),
+        "anchor_14d_price": round(float(c14["anchor_30d_price"] or cur_v), 2),
+        "prior_steps_14d": int(c14["prior_steps_30d"]),
+        "ledger_count_30d": len(ledger_pts),
     }
 
 
@@ -7006,8 +7160,16 @@ def check_duplicate_invoice_guard(
     if fp_hit_entry is not None:
         reason_parts.append(f"Identical invoice batch fingerprint (`{batch_fingerprint[:10]}`) committed @ {fp_hit_entry.get('committed_at', 'earlier')}")
 
+    is_po_only_split = (
+        bool(dup_pos)
+        and (not dup_invs)
+        and (not dup_ords)
+        and (fp_hit_entry is None)
+        and bool(clean_invs or clean_ords)
+    )
     return {
         "is_duplicate": is_dup,
+        "is_po_only_split_shipment": is_po_only_split,
         "duplicate_invoice_numbers": dup_invs,
         "duplicate_order_numbers": dup_ords,
         "duplicate_pos": dup_pos,
@@ -7017,15 +7179,21 @@ def check_duplicate_invoice_guard(
     }
 
 
+DELIVERY_FEE_GL_OPTION_LABEL: str = "🚚 Delivery / Freight Expense (7200-DELIV)"
+
+
 def is_delivery_or_freight_fee_line(desc: str, sku: str = "") -> bool:
-    """Identifies purveyor Delivery / Freight / Fuel Surcharge / Drop Fee lines so they NEVER pollute Pantry food SKUs."""
+    """Identifies purveyor Delivery / Freight / Fuel Surcharge / Drop Fee lines (including handwritten 'Del' / 'Deliv' / 'Frt' abbreviations, never matching 'Deli Ham' or 'Delicious')."""
     d = re.sub(r"\s+", " ", str(desc or "").lower()).strip()
     if not d:
         return False
-    # Exact or standalone fee descriptions (e.g., 'Delivery', 'Delivery Fee', 'Fuel Surcharge', 'Freight Charge')
-    if re.fullmatch(r"(?:delivery|freight|shipping|fuel|drop|handling|service)(?:\s+(?:fee|charge|surcharge|cost))?", d):
+    # Standalone full words or strict butcher/ticket abbreviations ('Del', 'Del.', 'Deliv', 'Frt', 'Shpg')
+    if re.fullmatch(r"(?:delivery|deliv|delv|del|freight|frt|shipping|shpg|fuel|drop|handling|service)\.?(?:\s+(?:fee|chg|chrg|charge|surcharge|cost))?", d):
         return True
-    if any(k in d for k in ("delivery fee", "delivery charge", "freight charge", "fuel surcharge", "drop fee", "drop charge", "handling fee", "minimum order fee")):
+    if re.search(
+        r"\b(?:del\.?\s*(?:fee|chg|chrg|charge)|deliv\.?\s*(?:fee|chg|chrg|charge)|frt\.?\s*(?:fee|chg|chrg|charge)|delivery\s+fee|delivery\s+charge|freight\s+charge|fuel\s+surcharge|drop\s+fee|drop\s+charge|handling\s+fee|minimum\s+order\s+fee)\b",
+        d,
+    ):
         return True
     return False
 
@@ -7081,6 +7249,18 @@ def get_invoice_gl_account_options(db_data: Dict[str, Any]) -> Tuple[List[str], 
             "gl_code": str(r.get("gl_code", "")),
             "account_type": str(r.get("account_type", "COGS - Food")),
             "gl_label": lbl,
+        }
+    # v1.0.3e: Allow inline reassignment of missed delivery lines (e.g., handwritten 'Del') straight to Tracked Delivery Fee!
+    if DELIVERY_FEE_GL_OPTION_LABEL not in lookup:
+        options.append(DELIVERY_FEE_GL_OPTION_LABEL)
+        lookup[DELIVERY_FEE_GL_OPTION_LABEL] = {
+            "gl_id": "__delivery_fee__",
+            "gl_dept_code": "260",
+            "gl_dept_name": "Delivery & Freight",
+            "gl_name": "Delivery / Freight Expense",
+            "gl_code": "7200-DELIV",
+            "account_type": "Delivery / Freight Expense",
+            "gl_label": DELIVERY_FEE_GL_OPTION_LABEL,
         }
     return options, lookup
 
@@ -7201,14 +7381,30 @@ def apply_invoice_gl_overrides_to_stage_bundle(
             return by_code[m_cd.group(1).strip()]
         return None
 
-    staged = [dict(x) for x in (stg_bundle.get("staged_updates") or [])]
+    raw_staged = [dict(x) for x in (stg_bundle.get("staged_updates") or [])]
     preview = [dict(x) for x in (stg_bundle.get("preview_rows") or [])]
+    _df_stg_ov = [dict(d) for d in (stg_bundle.get("delivery_fees_staged") or [])]
+    reassigned_deliv_skus: Dict[str, Dict[str, Any]] = {}
+    staged: List[Dict[str, Any]] = []
 
-    for s_row in staged:
+    for s_row in raw_staged:
         sk = str(s_row.get("sku", "")).strip()
         if sk in ov_map:
             picked = _resolve_target(ov_map[sk])
             if picked is not None:
+                if picked.get("gl_code") == "7200-DELIV" or picked.get("gl_id") == "__delivery_fee__":
+                    fee_amt = round(float(s_row.get("line_extended_total", s_row.get("price", 0.0)) or 0.0), 2)
+                    deliv_rec = {
+                        "sku": sk,
+                        "name": s_row.get("name", "Delivery Fee"),
+                        "vendor": s_row.get("vendor") or stg_bundle.get("tax_summary", {}).get("vendor", "US Foods"),
+                        "amount": fee_amt,
+                        "date": s_row.get("invoice_date") or datetime.now().strftime("%Y-%m-%d"),
+                        "po_number": s_row.get("po_number", ""),
+                    }
+                    _df_stg_ov.append(deliv_rec)
+                    reassigned_deliv_skus[sk] = deliv_rec
+                    continue
                 s_row["gl_dept_code"] = picked["gl_dept_code"]
                 s_row["gl_dept_name"] = picked["gl_dept_name"]
                 s_row["gl_class"] = picked["gl_name"]
@@ -7234,13 +7430,26 @@ def apply_invoice_gl_overrides_to_stage_bundle(
                 ext_v = 0.0 if is_zero_oos else float(s_row.get("line_extended_total", s_row.get("price", 0.0)) or 0.0)
                 s_row["tax_rate_pct"] = new_tax_pct
                 s_row["est_tax_dollars"] = round(ext_v * (new_tax_pct / 100.0), 2)
+        staged.append(s_row)
 
     staged_by_sku = {str(x.get("sku", "")).strip(): x for x in staged}
     for p_row in preview:
         act = str(p_row.get("Action", ""))
-        if act.startswith(("💳", "🚚")):
+        if act.startswith("💳"):
             continue
         sk = str(p_row.get("SKU", "")).strip()
+        if sk in reassigned_deliv_skus:
+            p_row["Action"] = "🚚 DELIVERY FEE (Tracked)"
+            p_row["GL Account"] = DELIVERY_FEE_GL_OPTION_LABEL
+            p_row["BirchStreet GL"] = "7200-DELIV"
+            p_row["P&L Bucket"] = "Delivery / Freight Expense"
+            p_row["Department"] = "Delivery & Freight"
+            p_row["Tax %"] = 0.0
+            p_row["Est. Tax ($)"] = 0.0
+            p_row["Status"] = "🚚 Tracked by Purveyor (Not a Pantry SKU)"
+            continue
+        if act.startswith("🚚"):
+            continue
         if sk in staged_by_sku:
             sr = staged_by_sku[sk]
             p_row["GL Account"] = sr.get("gl_label") or format_gl_account_option_label(sr)
@@ -7256,12 +7465,16 @@ def apply_invoice_gl_overrides_to_stage_bundle(
             elif (not _sr_is_opex) and act == "📦 New Non-Food / OS&E":
                 p_row["Action"] = "🆕 New Vault SKU"
 
-    _df_stg_ov = list(stg_bundle.get("delivery_fees_staged") or [])
     _df_tot_ov = round(sum(float(d.get("amount", 0.0) or 0.0) for d in _df_stg_ov), 2)
     gl_breakdown = summarize_staged_invoice_gl_allocation(staged, delivery_fees=_df_stg_ov, db_data=db_data)
     nf_items = [x for x in staged if str(x.get("gl_account_type", "")).startswith("OpEx") or x.get("department") == NON_FOOD_DEPARTMENT]
-    cogs_items = [x for x in staged if x not in nf_items]
+    rooms_items = [
+        x for x in staged
+        if x not in nf_items and (str(x.get("gl_dept_code", "")).strip() == "200" or "rooms" in str(x.get("gl_account_type", "")).lower())
+    ]
+    cogs_items = [x for x in staged if x not in nf_items and x not in rooms_items]
     food_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in cogs_items), 2)
+    rooms_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in rooms_items), 2)
     nf_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in nf_items), 2)
     cul_food_sub = round(sum(
         0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"]))
@@ -7278,22 +7491,24 @@ def apply_invoice_gl_overrides_to_stage_bundle(
         for x in staged
         if str(x.get("gl_account_type", "")).strip() == "COGS - Beverage"
     ), 2)
-    food_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("est_tax_dollars", 0.0)) for x in cogs_items), 2)
+    food_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("est_tax_dollars", 0.0)) for x in (cogs_items + rooms_items)), 2)
     nf_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("est_tax_dollars", 0.0)) for x in nf_items), 2)
     credit_tot = float((stg_bundle.get("tax_summary") or {}).get("credit_memos_total", 0.0) or 0.0)
-    delivery_tot = float((stg_bundle.get("tax_summary") or {}).get("delivery_fees_total", 0.0) or 0.0)
+    delivery_tot = _df_tot_ov
     total_tax = round(food_tax_tot + nf_tax_tot, 2)
-    est_grand = round(food_pretax_sub + nf_pretax_sub + total_tax + delivery_tot - credit_tot, 2)
+    est_grand = round(food_pretax_sub + rooms_pretax_sub + nf_pretax_sub + total_tax + delivery_tot - credit_tot, 2)
 
     out_bundle = dict(stg_bundle)
     out_bundle["staged_updates"] = staged
     out_bundle["preview_rows"] = preview
-    out_bundle["cogs_staged"] = cogs_items
+    out_bundle["cogs_staged"] = cogs_items + rooms_items
     out_bundle["nf_staged"] = nf_items
+    out_bundle["delivery_fees_staged"] = _df_stg_ov
     out_bundle["gl_spend_breakdown"] = gl_breakdown
     tx_out = dict(stg_bundle.get("tax_summary") or {})
     tx_out.update({
         "food_pretax_subtotal": food_pretax_sub,
+        "rooms_comp_pretax_subtotal": rooms_pretax_sub,
         "culinary_food_pretax_subtotal": cul_food_sub,
         "retail_market_pretax_subtotal": retail_sub,
         "beverage_pretax_subtotal": bev_sub,
@@ -7301,6 +7516,7 @@ def apply_invoice_gl_overrides_to_stage_bundle(
         "food_tax_dollars": food_tax_tot,
         "non_food_tax_dollars": nf_tax_tot,
         "total_tax_dollars": total_tax,
+        "delivery_fees_total": delivery_tot,
         "estimated_invoice_total_with_tax": est_grand,
     })
     out_bundle["tax_summary"] = tx_out
@@ -7351,6 +7567,10 @@ def stage_batch_invoice_dataframe(
     ]
     date_cols = [c for c in cols if any(k in str(c).lower() for k in ["invoice date", "inv date", "delivery date", "date"])]
     vendor_cols = [c for c in cols if str(c).strip().lower() in ("purveyor", "vendor", "distributor")]
+    native_vendor_col = "_native_purveyor" if "_native_purveyor" in cols else ""
+    brand_cols = [c for c in cols if str(c).strip().lower() in ("brand", "manufacturer", "mfr", "label")]
+    cw_ext_cols = [c for c in cols if str(c).strip().lower() in ("catch weight ext ($)", "catch_weight_ext", "catch weight total")]
+    cw_lb_cols = [c for c in cols if str(c).strip().lower() in ("est. catch wt (lb)", "catch_weight_lbs", "net weight", "ship weight")]
     mode_cols = [c for c in cols if str(c).strip().lower() in ("pricing mode", "pricing_mode", "billed mode", "uom mode")]
     inv_num_cols = [c for c in cols if str(c).strip().lower() in ("invoice #", "invoice number", "invoice_number", "invoice no", "inv #", "inv no")]
     ord_num_cols = [c for c in cols if str(c).strip().lower() in ("order #", "order number", "order_number", "order no", "ord #", "ord no")]
@@ -7365,10 +7585,15 @@ def stage_batch_invoice_dataframe(
     if date_cols:
         dc0 = date_cols[0]
         try:
-            work_df["_parsed_inv_dt"] = [
-                datetime.strptime(str(v).strip()[:10], "%Y-%m-%d") if re.match(r"^\d{4}-\d{2}-\d{2}", str(v).strip()) else None
-                for v in work_df[dc0]
-            ]
+            def _try_parse_dt_cell(v: Any) -> Optional[datetime]:
+                norm_d = _normalize_invoice_date_string(str(v or ""))
+                if norm_d:
+                    try:
+                        return datetime.strptime(norm_d, "%Y-%m-%d")
+                    except ValueError:
+                        return None
+                return None
+            work_df["_parsed_inv_dt"] = [_try_parse_dt_cell(v) for v in work_df[dc0]]
             if any(x is not None for x in work_df["_parsed_inv_dt"]):
                 work_df["_orig_ord"] = list(range(len(work_df)))
                 work_df = work_df.sort_values(
@@ -7397,7 +7622,11 @@ def stage_batch_invoice_dataframe(
             continue
 
         row_vendor = "US Foods" if vendor.startswith(("🔄", "Auto-Detect")) else vendor
-        if vendor_cols and (vendor == "US Foods" or vendor.startswith(("🔄", "Auto-Detect"))):
+        if native_vendor_col:
+            nv_cand = str(r[native_vendor_col]).strip()
+            if nv_cand and nv_cand.lower() != "nan":
+                row_vendor = nv_cand
+        elif vendor_cols and (vendor == "US Foods" or vendor.startswith(("🔄", "Auto-Detect"))):
             rv_cand = str(r[vendor_cols[0]]).strip()
             if rv_cand and rv_cand.lower() != "nan":
                 row_vendor = rv_cand
@@ -7408,11 +7637,16 @@ def stage_batch_invoice_dataframe(
             if rm_cand in ("Per Case", "Per LB", "Per Each"):
                 row_pricing_mode = rm_cand
 
+        row_dt_obj: Optional[datetime] = ref_dt
         row_dt_str = (ref_dt or datetime.now()).strftime("%Y-%m-%d")
         if date_cols:
-            rd_cand = str(r[date_cols[0]]).strip()[:10]
-            if re.match(r"^\d{4}-\d{2}-\d{2}$", rd_cand):
-                row_dt_str = rd_cand
+            rd_norm = _normalize_invoice_date_string(str(r[date_cols[0]] or ""))
+            if rd_norm:
+                row_dt_str = rd_norm
+                try:
+                    row_dt_obj = datetime.strptime(rd_norm, "%Y-%m-%d")
+                except ValueError:
+                    pass
 
         tax_rates = get_purveyor_tax_rates(db_data, row_vendor)
 
@@ -7444,7 +7678,10 @@ def stage_batch_invoice_dataframe(
         ps, pqty, pun, pexp = auto_detect_row_pack_size(r, pack_col, [c for c in cols if not str(c).startswith("_")])
         if ps.upper() == "1/LB" and row_pricing_mode == "Per Case" and abs_p < 25.0 and any(k in raw_desc.lower() for k in ["beef", "pork", "sirloin", "short rib", "filet", "chuck"]):
             row_pricing_mode = "Per LB"
-        b_name, b_tier = classify_brand("", raw_desc, row_vendor)
+        raw_brand_cell = str(r[brand_cols[0]]).strip() if brand_cols else ""
+        if raw_brand_cell.lower() in ("nan", "none"):
+            raw_brand_cell = ""
+        b_name, b_tier = classify_brand(raw_brand_cell, raw_desc, row_vendor)
         dept, fam, primal_sub, spec = classify_ingredient_taxonomy_v3(raw_desc, row_vendor, ps)
         _ex_saved_ing = existing_by_sku.get(raw_sku) or {}
         if _ex_saved_ing:
@@ -7522,18 +7759,23 @@ def stage_batch_invoice_dataframe(
                 "PO #": row_po_num or "—",
                 "SKU": raw_sku,
                 "Item": raw_desc,
+                "Brand": b_name,
                 "Purveyor": row_vendor,
+                "GL Account": DELIVERY_FEE_GL_OPTION_LABEL,
                 "BirchStreet GL": "7200-DELIV",
                 "P&L Bucket": "Delivery / Freight Expense",
                 "Department": "Delivery & Freight",
                 "Canonical Family": "Purveyor Delivery Fee",
                 "Pack Math": "Flat Fee",
                 "Qty": round(row_line_qty, 2),
+                "MTD Base ($)": 0.0,
+                "30d Avg ($)": 0.0,
                 "30d Base ($)": 0.0,
                 "Old ($)": 0.0,
                 "New ($)": round(abs_p, 2),
                 "Ext. Total ($)": fee_amt,
                 "Δ %": 0.0,
+                "vs. Avg %": 0.0,
                 "30d Creep %": 0.0,
                 "Tax %": 0.0,
                 "Est. Tax ($)": 0.0,
@@ -7546,13 +7788,36 @@ def stage_batch_invoice_dataframe(
             continue
 
         clean_p = round(signed_p / (1.0 + appl_tax_pct / 100.0), 2) if (prices_include_tax and appl_tax_pct > 0 and signed_p > 0) else round(signed_p, 2)
-        line_ext_pretax = round(clean_p * max(1.0, row_line_qty), 2)
+        cw_ext_val = 0.0
+        cw_lbs_val = 0.0
+        if cw_ext_cols:
+            _cw_f = _parse_money_cell_float(str(r[cw_ext_cols[0]] or ""))
+            if _cw_f is not None and _cw_f > 0:
+                cw_ext_val = round(float(_cw_f), 2)
+        if cw_lb_cols:
+            _lb_f = _parse_money_cell_float(str(r[cw_lb_cols[0]] or ""))
+            if _lb_f is not None and _lb_f > 0:
+                cw_lbs_val = round(float(_lb_f), 2)
+
+        if row_pricing_mode == "Per LB" and cw_ext_val > 0.0:
+            line_ext_pretax = cw_ext_val
+            if prices_include_tax and appl_tax_pct > 0:
+                line_ext_pretax = round(cw_ext_val / (1.0 + appl_tax_pct / 100.0), 2)
+        elif row_pricing_mode == "Per LB" and cw_lbs_val > 0.0:
+            line_ext_pretax = round(clean_p * cw_lbs_val, 2)
+        else:
+            line_ext_pretax = round(clean_p * max(1.0, row_line_qty), 2)
         est_tax_dollars = round(line_ext_pretax * (appl_tax_pct / 100.0), 2)
 
-        status_badge = "🚨 SHORT / OUT OF STOCK" if is_oos else "✅ Active"
+        status_badge = (
+            "🚨 SHORT / OUT OF STOCK"
+            if is_oos
+            else (f"⚖️ Catch-Wt (~{cw_lbs_val:g} lb)" if (row_pricing_mode == "Per LB" and cw_lbs_val > 0) else "✅ Active")
+        )
         needs_swing_approval = False
         is_creep_spike = False
         prior_steps_30d = 0
+        creep_14d_pct = 0.0
         thresh = float(existing_by_sku.get(raw_sku, {}).get("spike_alert_pct", s.get("price_spike_alert_pct", 5.0)))
 
         if prior_batch is not None:
@@ -7562,9 +7827,19 @@ def stage_batch_invoice_dataframe(
                 clean_p = old_p
                 est_tax_dollars = 0.0
             pct_chg = round(((clean_p - old_p) / old_p) * 100.0, 1) if old_p > 0 else 0.0
+            p_stats = get_sku_30d_pricing_stats(
+                db_data, raw_sku, old_p, rolling_window_days=creep_days, ref_dt=row_dt_obj,
+                batch_ledger_events=prior_batch.get("ledger_events", []),
+            )
             anchor_30d_p = float(prior_batch["first_price"])
+            mtd_base_p = float(prior_batch.get("mtd_base_price") or p_stats["mtd_base_price"] or anchor_30d_p)
+            avg_30d_p = float(p_stats["avg_30d_price"] or old_p)
             prior_steps_30d = int(prior_batch["steps"])
             creep_30d_pct = round(((clean_p - anchor_30d_p) / anchor_30d_p) * 100.0, 1) if anchor_30d_p > 0 else pct_chg
+            anchor_14d_p = float(p_stats["anchor_14d_price"] or anchor_30d_p)
+            prior_steps_14d = max(int(p_stats["prior_steps_14d"]), prior_steps_30d)
+            creep_14d_pct = round(((clean_p - anchor_14d_p) / anchor_14d_p) * 100.0, 1) if anchor_14d_p > 0 else creep_30d_pct
+            vs_avg_pct = round(((clean_p - avg_30d_p) / avg_30d_p) * 100.0, 1) if avg_30d_p > 0 else 0.0
 
             if is_oos:
                 action = f"🚨 SHORT / OUT ({pct_chg:+.1f}%)" if pct_chg != 0 else "🚨 SHORT / OUT OF STOCK"
@@ -7573,7 +7848,7 @@ def stage_batch_invoice_dataframe(
                 action = f"🛑 UOM / SWING {pct_chg:+.1f}% (Hold)"
             elif pct_chg >= thresh:
                 action = f"🚨 SPIKE +{pct_chg:.1f}%"
-            elif pct_chg > 0 and creep_30d_pct >= thresh and prior_steps_30d >= 1:
+            elif pct_chg > 0 and ((creep_30d_pct >= thresh and prior_steps_30d >= 1) or (creep_14d_pct >= 6.0 and prior_steps_14d >= 1)):
                 is_creep_spike = True
                 action = f"📈 CREEP SPIKE +{pct_chg:.1f}% (+{creep_30d_pct:.1f}% / {creep_days}d)"
             elif pct_chg <= -thresh:
@@ -7590,9 +7865,20 @@ def stage_batch_invoice_dataframe(
                         "date": row_dt_str,
                         "old_price": round(old_p, 2),
                         "new_price": round(clean_p, 2),
+                        "anchor_30d_price": round(anchor_30d_p, 2),
+                        "avg_30d_price": round(avg_30d_p, 2),
                         "pct_change": pct_chg,
                         "creep_30d_pct": creep_30d_pct,
+                        "creep_14d_pct": creep_14d_pct,
                     })
+                prior_batch.setdefault("ledger_events", []).append({
+                    "date": row_dt_str,
+                    "sku": raw_sku,
+                    "vendor": row_vendor,
+                    "qty": round(cw_lbs_val if (row_pricing_mode == "Per LB" and cw_lbs_val > 0) else max(1.0, row_line_qty), 2),
+                    "unit_price": round(clean_p, 2),
+                    "po_number": row_po_num,
+                })
                 prior_batch["latest_good_price"] = clean_p
 
         elif raw_sku in existing_by_sku:
@@ -7603,12 +7889,18 @@ def stage_batch_invoice_dataframe(
                 est_tax_dollars = 0.0
             pct_chg = round(((clean_p - old_p) / old_p) * 100.0, 1) if old_p > 0 else 0.0
 
-            creep_info = get_rolling_price_creep_anchor(
-                db_data, raw_sku, old_p, rolling_window_days=creep_days, ref_dt=ref_dt
+            p_stats = get_sku_30d_pricing_stats(
+                db_data, raw_sku, old_p, rolling_window_days=creep_days, ref_dt=row_dt_obj
             )
-            anchor_30d_p = float(creep_info["anchor_30d_price"] or old_p)
-            prior_steps_30d = int(creep_info["prior_steps_30d"])
+            anchor_30d_p = float(p_stats["anchor_30d_price"] or old_p)
+            mtd_base_p = float(p_stats["mtd_base_price"] or anchor_30d_p)
+            avg_30d_p = float(p_stats["avg_30d_price"] or old_p)
+            prior_steps_30d = int(p_stats["prior_steps_30d"])
             creep_30d_pct = round(((clean_p - anchor_30d_p) / anchor_30d_p) * 100.0, 1) if anchor_30d_p > 0 else pct_chg
+            anchor_14d_p = float(p_stats["anchor_14d_price"] or anchor_30d_p)
+            prior_steps_14d = int(p_stats["prior_steps_14d"])
+            creep_14d_pct = round(((clean_p - anchor_14d_p) / anchor_14d_p) * 100.0, 1) if anchor_14d_p > 0 else creep_30d_pct
+            vs_avg_pct = round(((clean_p - avg_30d_p) / avg_30d_p) * 100.0, 1) if avg_30d_p > 0 else 0.0
 
             if is_oos:
                 action = f"🚨 SHORT / OUT ({pct_chg:+.1f}%)" if pct_chg != 0 else "🚨 SHORT / OUT OF STOCK"
@@ -7617,7 +7909,7 @@ def stage_batch_invoice_dataframe(
                 action = f"🛑 UOM / SWING {pct_chg:+.1f}% (Hold)"
             elif pct_chg >= thresh:
                 action = f"🚨 SPIKE +{pct_chg:.1f}%"
-            elif pct_chg > 0 and creep_30d_pct >= thresh and prior_steps_30d >= 1:
+            elif pct_chg > 0 and ((creep_30d_pct >= thresh and prior_steps_30d >= 1) or (creep_14d_pct >= 6.0 and prior_steps_14d >= 1)):
                 is_creep_spike = True
                 action = f"📈 CREEP SPIKE +{pct_chg:.1f}% (+{creep_30d_pct:.1f}% / {creep_days}d)"
             elif pct_chg <= -thresh:
@@ -7630,11 +7922,33 @@ def stage_batch_invoice_dataframe(
             good_p = old_p if (is_oos or needs_swing_approval) else clean_p
             batch_tracker[raw_sku] = {
                 "first_price": anchor_30d_p,
+                "mtd_base_price": mtd_base_p,
                 "latest_good_price": good_p,
                 "steps": prior_steps_30d + (1 if (not is_oos and not needs_swing_approval and clean_p != old_p) else 0),
                 "hist_events": (
-                    [{"date": row_dt_str, "old_price": round(old_p, 2), "new_price": round(clean_p, 2), "pct_change": pct_chg, "creep_30d_pct": creep_30d_pct}]
+                    [{
+                        "date": row_dt_str,
+                        "old_price": round(old_p, 2),
+                        "new_price": round(clean_p, 2),
+                        "anchor_30d_price": round(anchor_30d_p, 2),
+                        "avg_30d_price": round(avg_30d_p, 2),
+                        "pct_change": pct_chg,
+                        "creep_30d_pct": creep_30d_pct,
+                        "creep_14d_pct": creep_14d_pct,
+                    }]
                     if (not is_oos and not needs_swing_approval and clean_p != old_p)
+                    else []
+                ),
+                "ledger_events": (
+                    [{
+                        "date": row_dt_str,
+                        "sku": raw_sku,
+                        "vendor": row_vendor,
+                        "qty": round(cw_lbs_val if (row_pricing_mode == "Per LB" and cw_lbs_val > 0) else max(1.0, row_line_qty), 2),
+                        "unit_price": round(clean_p, 2),
+                        "po_number": row_po_num,
+                    }]
+                    if (not is_oos and not needs_swing_approval and clean_p > 0)
                     else []
                 ),
             }
@@ -7643,8 +7957,12 @@ def stage_batch_invoice_dataframe(
                 continue
             old_p = clean_p
             anchor_30d_p = clean_p
+            mtd_base_p = clean_p
+            avg_30d_p = clean_p
             pct_chg = 0.0
             creep_30d_pct = 0.0
+            creep_14d_pct = 0.0
+            vs_avg_pct = 0.0
             action = (
                 "🚨 SHORT / OUT (New SKU)"
                 if is_oos
@@ -7652,9 +7970,22 @@ def stage_batch_invoice_dataframe(
             )
             batch_tracker[raw_sku] = {
                 "first_price": clean_p,
+                "mtd_base_price": clean_p,
                 "latest_good_price": clean_p,
                 "steps": 0,
                 "hist_events": [],
+                "ledger_events": (
+                    [{
+                        "date": row_dt_str,
+                        "sku": raw_sku,
+                        "vendor": row_vendor,
+                        "qty": round(cw_lbs_val if (row_pricing_mode == "Per LB" and cw_lbs_val > 0) else max(1.0, row_line_qty), 2),
+                        "unit_price": round(clean_p, 2),
+                        "po_number": row_po_num,
+                    }]
+                    if not is_oos
+                    else []
+                ),
             }
 
         if is_oos:
@@ -7702,19 +8033,23 @@ def stage_batch_invoice_dataframe(
             "PO #": row_po_num or "—",
             "SKU": raw_sku,
             "Item": raw_desc,
+            "Brand": b_name,
             "Purveyor": row_vendor,
             "GL Account": gl_label_i,
             "BirchStreet GL": gl_cd_i,
             "P&L Bucket": gl_tp_i,
             "Department": dept,
             "Canonical Family": fam,
-            "Pack Math": pexp,
+            "Pack Math": f"{pexp} (⚖️ ~{cw_lbs_val:g} lb)" if (row_pricing_mode == "Per LB" and cw_lbs_val > 0) else pexp,
             "Qty": round(row_line_qty, 2),
+            "MTD Base ($)": round(mtd_base_p, 2),
+            "30d Avg ($)": round(avg_30d_p, 2),
             "30d Base ($)": round(anchor_30d_p, 2),
             "Old ($)": round(old_p, 2),
             "New ($)": round(clean_p, 2),
-            "Ext. Total ($)": line_ext_pretax,
             "Δ %": pct_chg,
+            "vs. Avg %": vs_avg_pct,
+            "Ext. Total ($)": line_ext_pretax,
             "30d Creep %": creep_30d_pct,
             "Tax %": appl_tax_pct,
             "Est. Tax ($)": est_tax_dollars,
@@ -7722,6 +8057,7 @@ def stage_batch_invoice_dataframe(
         }
         s_row = {
             "po_number": row_po_num,
+            "invoice_date": row_dt_str,
             "sku": raw_sku,
             "name": raw_desc,
             "vendor": row_vendor,
@@ -7737,15 +8073,21 @@ def stage_batch_invoice_dataframe(
             "pricing_mode": row_pricing_mode,
             "price": round(clean_p, 2),
             "line_qty": round(row_line_qty, 2),
+            "est_catch_weight_lbs": round(cw_lbs_val, 2),
             "line_extended_total": line_ext_pretax,
             "safe_baseline_price": round(safe_baseline_price, 2),
             "old_price": round(old_p, 2),
+            "mtd_base_price": round(mtd_base_p, 2),
+            "avg_30d_price": round(avg_30d_p, 2),
             "anchor_30d_price": round(anchor_30d_p, 2),
             "pct_change": pct_chg,
+            "vs_avg_pct": vs_avg_pct,
             "creep_30d_pct": creep_30d_pct,
+            "creep_14d_pct": creep_14d_pct,
             "is_creep_spike": is_creep_spike,
             "prior_steps_30d": prior_steps_30d,
             "batch_hist_events": list(batch_tracker.get(raw_sku, {}).get("hist_events", [])),
+            "batch_ledger_events": list(batch_tracker.get(raw_sku, {}).get("ledger_events", [])),
             "tax_rate_pct": appl_tax_pct,
             "est_tax_dollars": est_tax_dollars,
             "needs_swing_approval": needs_swing_approval,
@@ -7839,14 +8181,20 @@ def stage_batch_invoice_dataframe(
         if _v_cnts:
             _eff_vendor = sorted(_v_cnts.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
     top_tax_rates = get_purveyor_tax_rates(db_data, _eff_vendor)
-    food_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in cogs_staged), 2)
+    rooms_staged = [
+        x for x in cogs_staged
+        if str(x.get("gl_dept_code", "")).strip() == "200" or "rooms" in str(x.get("gl_account_type", "")).lower()
+    ]
+    non_rooms_cogs_staged = [x for x in cogs_staged if x not in rooms_staged]
+    food_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in non_rooms_cogs_staged), 2)
+    rooms_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in rooms_staged), 2)
     nf_pretax_sub = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else float(x.get("line_extended_total", x["price"])) for x in nf_staged), 2)
     food_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else x["est_tax_dollars"] for x in cogs_staged), 2)
     nf_tax_tot = round(sum(0.0 if (x.get("is_oos") and x["pct_change"] == 0.0) else x["est_tax_dollars"] for x in nf_staged), 2)
     credit_tot = round(sum(c["credit_amount"] for c in credit_memos_staged), 2)
     delivery_tot = round(sum(d["amount"] for d in delivery_fees_staged), 2)
     total_tax = round(food_tax_tot + nf_tax_tot, 2)
-    est_invoice_grand_total = round(food_pretax_sub + nf_pretax_sub + total_tax + delivery_tot - credit_tot, 2)
+    est_invoice_grand_total = round(food_pretax_sub + rooms_pretax_sub + nf_pretax_sub + total_tax + delivery_tot - credit_tot, 2)
 
     batch_fp = compute_invoice_batch_fingerprint(
         final_staged,
@@ -7916,6 +8264,7 @@ def stage_batch_invoice_dataframe(
             "food_tax_pct": top_tax_rates["food_tax_pct"],
             "non_food_tax_pct": top_tax_rates["non_food_tax_pct"],
             "food_pretax_subtotal": food_pretax_sub,
+            "rooms_comp_pretax_subtotal": rooms_pretax_sub,
             "culinary_food_pretax_subtotal": cul_food_sub,
             "retail_market_pretax_subtotal": retail_sub,
             "beverage_pretax_subtotal": bev_sub,
@@ -7995,13 +8344,47 @@ def commit_staged_batch_invoices(
 
     existing_by_sku = {str(i.get("sku", "")).strip(): i for i in db_data.get("ingredients", [])}
     today_s = commit_date_str or datetime.now().strftime("%Y-%m-%d")
-    new_cnt, upd_cnt, spike_cnt, creep_cnt, held_swings_cnt = 0, 0, 0, 0, 0
+    new_cnt, upd_cnt, spike_cnt, creep_cnt, drop_cnt, held_swings_cnt = 0, 0, 0, 0, 0, 0
     spike_dollars_caught = 0.0
+    drop_relief_dollars = 0.0
     ose_quarantined_dollars = 0.0
+
+    def _append_purchase_ledger(stg_rec: Dict[str, Any], commit_p: float) -> None:
+        if stg_rec.get("is_oos") or commit_p <= 0.0:
+            return
+        led_evs = stg_rec.get("batch_ledger_events") or [
+            {
+                "date": stg_rec.get("invoice_date") or today_s,
+                "sku": stg_rec["sku"],
+                "vendor": stg_rec.get("vendor") or vendor,
+                "qty": round(
+                    float(stg_rec.get("est_catch_weight_lbs") or 0.0)
+                    if (stg_rec.get("pricing_mode") == "Per LB" and float(stg_rec.get("est_catch_weight_lbs") or 0.0) > 0)
+                    else max(1.0, float(stg_rec.get("line_qty", 1.0) or 1.0)),
+                    2,
+                ),
+                "unit_price": round(float(commit_p), 2),
+                "po_number": stg_rec.get("po_number", ""),
+            }
+        ]
+        led_store = db_data.setdefault("sku_purchase_ledger", [])
+        for le in led_evs:
+            led_store.append({
+                "date": le.get("date") or stg_rec.get("invoice_date") or today_s,
+                "sku": str(le.get("sku") or stg_rec["sku"]).strip(),
+                "vendor": str(le.get("vendor") or stg_rec.get("vendor") or vendor).strip(),
+                "qty": round(max(0.01, float(le.get("qty", 1.0) or 1.0)), 2),
+                "unit_price": round(float(le.get("unit_price", commit_p) or commit_p), 2),
+                "po_number": str(le.get("po_number") or stg_rec.get("po_number", "")).strip(),
+                "invoice_number": str(stg_rec.get("invoice_number", "")).strip(),
+            })
+        if len(led_store) > 5000:
+            db_data["sku_purchase_ledger"] = led_store[-5000:]
 
     for stg in staged_updates:
         sku_k = stg["sku"]
         item_vendor = stg.get("vendor") or vendor
+        eff_dt_s = stg.get("invoice_date") or today_s
         thresh_v = float(stg.get("spike_alert_pct", 5.0))
         if stg.get("department") == NON_FOOD_DEPARTMENT and not (stg.get("is_oos") and stg.get("pct_change") == 0.0):
             ose_quarantined_dollars += float(stg.get("price", 0.0) or 0.0)
@@ -8018,35 +8401,48 @@ def commit_staged_batch_invoices(
                 target["last_price"] = stg.get("old_price", old_pv)
                 target["price"] = stg["price"]
                 upd_cnt += 1
+                # v1.0.3e Zero-Fluff Telemetry: Anchor spike dollars strictly above qty-weighted 30d Avg
+                # so produce boomerangs never double-count rebounds, and log verified drops side-by-side!
+                avg_30_base = float(stg.get("avg_30d_price") or stg.get("old_price") or old_pv)
                 if stg["pct_change"] >= thresh_v:
                     spike_cnt += 1
-                    spike_dollars_caught += max(0.0, float(stg["price"]) - float(stg.get("old_price", old_pv)))
+                    spike_dollars_caught += max(0.0, float(stg["price"]) - avg_30_base)
                 elif stg.get("is_creep_spike"):
                     creep_cnt += 1
                     spike_cnt += 1
                     anchor_v = float(stg.get("anchor_30d_price", old_pv) or old_pv)
                     spike_dollars_caught += max(0.0, float(stg["price"]) - anchor_v)
+                elif stg["pct_change"] <= -thresh_v:
+                    drop_cnt += 1
+                    drop_relief_dollars += max(0.0, avg_30_base - float(stg["price"]))
 
                 hist_ev = stg.get("batch_hist_events") or [
                     {
-                        "date": today_s,
+                        "date": eff_dt_s,
                         "old_price": stg["old_price"],
                         "new_price": stg["price"],
+                        "anchor_30d_price": stg.get("anchor_30d_price", stg["old_price"]),
+                        "avg_30d_price": stg.get("avg_30d_price", stg["old_price"]),
                         "pct_change": stg["pct_change"],
                         "creep_30d_pct": stg.get("creep_30d_pct", stg["pct_change"]),
+                        "creep_14d_pct": stg.get("creep_14d_pct", stg["pct_change"]),
                     }
                 ]
                 for he in hist_ev:
                     db_data.setdefault("price_history", []).append({
-                        "date": he.get("date", today_s),
+                        "date": he.get("date", eff_dt_s),
                         "sku": sku_k,
                         "name": target["name"],
                         "vendor": item_vendor,
                         "old_price": he["old_price"],
                         "new_price": he["new_price"],
+                        "anchor_30d_price": he.get("anchor_30d_price", stg.get("anchor_30d_price", he["old_price"])),
+                        "avg_30d_price": he.get("avg_30d_price", stg.get("avg_30d_price", he["old_price"])),
                         "pct_change": he["pct_change"],
                         "creep_30d_pct": he.get("creep_30d_pct", he["pct_change"]),
+                        "creep_14d_pct": he.get("creep_14d_pct", he["pct_change"]),
                     })
+            _append_purchase_ledger(stg, float(stg["price"]))
             target["vendor_invoice_desc"] = stg["name"]
             if stg["pack_qty"] != 1.0 or stg["pack_unit"] != "each":
                 target["pack_size_str"] = stg["pack_size_str"]
@@ -8071,13 +8467,17 @@ def commit_staged_batch_invoices(
                 held_swings_cnt += 1
                 commit_price = float(stg.get("safe_baseline_price", stg["old_price"]) or stg["price"])
             else:
+                avg_30_base = float(stg.get("avg_30d_price") or stg.get("old_price") or commit_price)
                 if stg["pct_change"] >= thresh_v:
                     spike_cnt += 1
-                    spike_dollars_caught += max(0.0, float(stg["price"]) - float(stg["old_price"]))
+                    spike_dollars_caught += max(0.0, float(stg["price"]) - avg_30_base)
                 elif stg.get("is_creep_spike"):
                     creep_cnt += 1
                     spike_cnt += 1
                     spike_dollars_caught += max(0.0, float(stg["price"]) - float(stg.get("anchor_30d_price", stg["old_price"])))
+                elif stg["pct_change"] <= -thresh_v:
+                    drop_cnt += 1
+                    drop_relief_dollars += max(0.0, avg_30_base - float(stg["price"]))
 
             new_obj = {
                 "sku": sku_k,
@@ -8111,17 +8511,21 @@ def commit_staged_batch_invoices(
             }
             db_data.setdefault("ingredients", []).append(new_obj)
             existing_by_sku[sku_k] = new_obj
+            _append_purchase_ledger(stg, float(commit_price))
 
             for he in (stg.get("batch_hist_events") or []):
                 db_data.setdefault("price_history", []).append({
-                    "date": he.get("date", today_s),
+                    "date": he.get("date", eff_dt_s),
                     "sku": sku_k,
                     "name": stg["name"],
                     "vendor": item_vendor,
                     "old_price": he["old_price"],
                     "new_price": he["new_price"],
+                    "anchor_30d_price": he.get("anchor_30d_price", stg.get("anchor_30d_price", he["old_price"])),
+                    "avg_30d_price": he.get("avg_30d_price", stg.get("avg_30d_price", he["old_price"])),
                     "pct_change": he["pct_change"],
                     "creep_30d_pct": he.get("creep_30d_pct", he["pct_change"]),
+                    "creep_14d_pct": he.get("creep_14d_pct", he["pct_change"]),
                 })
 
     cm_list = list(credit_memos or [])
@@ -8137,6 +8541,8 @@ def commit_staged_batch_invoices(
         db_data,
         event_type="invoice_batch_commit",
         price_spikes_caught_dollars=round(spike_dollars_caught, 2),
+        price_drops_relief_dollars=round(drop_relief_dollars, 2),
+        price_drops_count=drop_cnt,
         ose_quarantined_dollars=round(ose_quarantined_dollars, 2),
         chef_hours_reclaimed=estimate_invoice_shipment_chef_hours_reclaimed(db_data),
     )
@@ -8219,6 +8625,8 @@ def commit_staged_batch_invoices(
         "delivery_fee_count": len(df_list),
         "delivery_fee_dollars": deliv_fee_tot,
         "spike_dollars_caught": round(spike_dollars_caught, 2),
+        "drop_count": drop_cnt,
+        "drop_relief_dollars": round(drop_relief_dollars, 2),
         "ose_quarantined_dollars": round(ose_quarantined_dollars, 2),
         "gl_spend_breakdown": gl_commit_breakdown,
         "culinary_food_pretax_subtotal": cul_commit_sub,
@@ -10569,9 +10977,11 @@ DEFAULT_PILOT_ROI_LEDGER: Dict[str, Any] = {
     "ending_pilot_fc_pct": 0.0,
     "pre_pilot_bar_pour_pct": 22.5,
     "pre_pilot_weekly_chef_admin_hrs": 7.0,
-    "salaried_chef_hourly_equiv": 40.87,
+    "salaried_chef_hourly_equiv": 41.75,
     "counters": {
         "price_spikes_caught_dollars": 0.0,
+        "price_drops_relief_dollars": 0.0,
+        "price_drops_count": 0,
         "packet_case_consolidation_saved_dollars": 0.0,
         "ose_quarantined_dollars": 0.0,
         "inclusive_phantom_rev_stripped_dollars": 0.0,
@@ -10649,6 +11059,8 @@ def record_pilot_telemetry_event(
     comp_meals_count: int = 0,
     chef_hours_reclaimed: float = 0.0,
     dedup_signature: str = "",
+    price_drops_relief_dollars: float = 0.0,
+    price_drops_count: int = 0,
 ) -> Dict[str, Any]:
     """
     Logs strictly anonymized, PII-free operational ROI telemetry (never stores group names or contact info!).
@@ -10661,6 +11073,8 @@ def record_pilot_telemetry_event(
 
     cnt = led["counters"]
     cnt["price_spikes_caught_dollars"] = round(float(cnt["price_spikes_caught_dollars"]) + max(0.0, price_spikes_caught_dollars), 2)
+    cnt["price_drops_relief_dollars"] = round(float(cnt.get("price_drops_relief_dollars", 0.0)) + max(0.0, price_drops_relief_dollars), 2)
+    cnt["price_drops_count"] = int(cnt.get("price_drops_count", 0)) + max(0, int(price_drops_count))
     cnt["packet_case_consolidation_saved_dollars"] = round(float(cnt["packet_case_consolidation_saved_dollars"]) + max(0.0, case_consolidation_saved_dollars), 2)
     cnt["ose_quarantined_dollars"] = round(float(cnt["ose_quarantined_dollars"]) + max(0.0, ose_quarantined_dollars), 2)
     cnt["inclusive_phantom_rev_stripped_dollars"] = round(float(cnt["inclusive_phantom_rev_stripped_dollars"]) + max(0.0, inclusive_phantom_rev_dollars), 2)
@@ -10677,6 +11091,7 @@ def record_pilot_telemetry_event(
         "beo_count": int(beo_count),
         "cover_count": int(cover_count),
         "spikes_usd": round(price_spikes_caught_dollars, 2),
+        "drops_relief_usd": round(price_drops_relief_dollars, 2),
         "case_saved_usd": round(case_consolidation_saved_dollars, 2),
         "ose_usd": round(ose_quarantined_dollars, 2),
         "phantom_rev_usd": round(inclusive_phantom_rev_dollars, 2),
@@ -10796,7 +11211,8 @@ def get_pilot_roi_telemetry_summary(
     cnt_out = dict(cnt)
     cnt_out["chef_hours_reclaimed"] = eff_chef_hrs
 
-    hr_rate = float(led.get("salaried_chef_hourly_equiv", 40.87) or 40.87)
+    _raw_hr = float(led.get("salaried_chef_hourly_equiv", 41.75) or 41.75)
+    hr_rate = 41.75 if abs(_raw_hr - 40.87) < 0.02 else _raw_hr
     reclaimed_labor_usd = round(eff_chef_hrs * hr_rate, 2)
     hard_cogs_saved_usd = round(
         float(cnt["price_spikes_caught_dollars"]) + float(cnt["packet_case_consolidation_saved_dollars"]),
@@ -10839,7 +11255,8 @@ def build_pilot_roi_scorecard_excel_bytes(db_data: Dict[str, Any], summary: Dict
         {"Benchmark Metric": "4. Ending / Current Pilot Food Cost %", "Reading": f"{summary['effective_ending_fc_pct']:.1f}%", "Notes": f"Margin Improvement: {summary['recovered_bps']:+d} bps ({summary['recovered_pct_pts']:+.1f} pts)"},
     ])
     val_df = pd.DataFrame([
-        {"Verified ROI Pillar (Zero Client PII)": "1. >5% Purveyor Price Spikes Caught", "Cumulative Value ($)": cnt["price_spikes_caught_dollars"], "Operational Basis": f"{cnt['invoices_committed_count']} Invoice Batch(es) Audited"},
+        {"Verified ROI Pillar (Zero Client PII)": "1a. Above-30d-Avg Purveyor Price Spikes Caught", "Cumulative Value ($)": cnt["price_spikes_caught_dollars"], "Operational Basis": f"{cnt['invoices_committed_count']} Invoice Batch(es) Audited (anchored above 30d weighted avg — zero rebound double-counting)"},
+        {"Verified ROI Pillar (Zero Client PII)": "1b. Verified Market Drops / Relief (Transparent Offset Info)", "Cumulative Value ($)": -round(float(cnt.get("price_drops_relief_dollars", 0.0)), 2), "Operational Basis": f"{int(cnt.get('price_drops_count', 0))} Verified >=5% Drop(s) Tracked Side-by-Side"},
         {"Verified ROI Pillar (Zero Client PII)": "2. Whole-Packet Pre-Rounding Case Consolidation Savings", "Cumulative Value ($)": cnt["packet_case_consolidation_saved_dollars"], "Operational Basis": f"{cnt['packets_processed_count']} Multi-BEO Packet(s) Consolidated"},
         {"Verified ROI Pillar (Zero Client PII)": f"3. Non-Food / Sterno / OS&E Quarantined Out of GL {_sc_gl}", "Cumulative Value ($)": cnt["ose_quarantined_dollars"], "Operational Basis": "Routed to OS&E GLs (excluded from Food Cost %)"},
         {"Verified ROI Pillar (Zero Client PII)": "4. Salaried Chef Desk Hours Reclaimed", "Cumulative Value ($)": summary["reclaimed_labor_dollars"], "Operational Basis": f"{cnt['chef_hours_reclaimed']:.1f} hrs @ ${summary['salaried_chef_hourly_equiv']:.2f}/hr (~3h/wk initial packet + Fireline + 2x 1-2h shipment rechecks)"},
@@ -14944,6 +15361,67 @@ def compute_sku_mom_price_change(
     }
 
 
+PANTRY_SORT_OPTIONS: List[str] = [
+    "🔤 Alphabetical (A → Z)",
+    "📊 Insight Mode (Biggest Price Moves)",
+    "🔺 Biggest Spikes First",
+    "🟢 Biggest Drops First",
+    "🗂️ Kitchen Taxonomy (Dept → Family → A–Z)",
+]
+
+
+def sort_pantry_dataframe(df: Any, sort_by: str = "🔤 Alphabetical (A → Z)") -> Any:
+    """
+    v1.0.3e Intuitive Pantry Sorter:
+      - Default `🔤 Alphabetical (A → Z)` naturally clusters distributor lead-nouns (`BEEF, ...`, `BERRY, ...`, `CHEESE, ...`).
+      - `📊 Insight Mode (Biggest Price Moves)` bubbles your largest 30-day spikes & drops straight to Row 1!
+      - Always resets index (`drop=True`) so Streamlit never renders a generic `0, 1, 2...` index column.
+    """
+    if df is None or df.empty:
+        return df
+    out = df.copy()
+    out["_name_sort"] = out["name"].astype(str).str.strip().str.lower()
+    sb = str(sort_by or PANTRY_SORT_OPTIONS[0])
+    if "_mom_pct_num" not in out.columns:
+        out["_mom_pct_num"] = 0.0
+    if "_mom_dollar_num" not in out.columns:
+        out["_mom_dollar_num"] = 0.0
+
+    if sb.startswith("📊"):
+        out["_abs_pct"] = out["_mom_pct_num"].abs()
+        out["_abs_dol"] = out["_mom_dollar_num"].abs()
+        out = out.sort_values(
+            by=["_abs_pct", "_abs_dol", "_name_sort"],
+            ascending=[False, False, True],
+            kind="mergesort",
+        )
+    elif sb.startswith("🔺"):
+        out = out.sort_values(
+            by=["_mom_pct_num", "_mom_dollar_num", "_name_sort"],
+            ascending=[False, False, True],
+            kind="mergesort",
+        )
+    elif sb.startswith("🟢"):
+        out = out.sort_values(
+            by=["_mom_pct_num", "_mom_dollar_num", "_name_sort"],
+            ascending=[True, True, True],
+            kind="mergesort",
+        )
+    elif sb.startswith("🗂️"):
+        dept_rank = {d: i for i, d in enumerate(DEPARTMENT_OPTIONS)}
+        out["_dept_ord"] = out["department"].map(lambda d: dept_rank.get(str(d), 99))
+        out["_fam_sort"] = out["canonical_family"].astype(str).str.strip().str.lower()
+        out = out.sort_values(
+            by=["_dept_ord", "_fam_sort", "_name_sort"],
+            ascending=[True, True, True],
+            kind="mergesort",
+        )
+    else:
+        out = out.sort_values(by=["_name_sort"], ascending=[True], kind="mergesort")
+
+    return out.drop(columns=[c for c in ("_name_sort", "_abs_pct", "_abs_dol", "_dept_ord", "_fam_sort") if c in out.columns]).reset_index(drop=True)
+
+
 def get_top5_morning_price_watchlist(db_data: Dict[str, Any], top_n: int = 5) -> List[Dict[str, Any]]:
     """
     PlateSigma™ Morning Price-Spike & Stair-Step Creep Watchlist:
@@ -14966,15 +15444,23 @@ def get_top5_morning_price_watchlist(db_data: Dict[str, Any], top_n: int = 5) ->
         rec_hits = imp["impacted_preps"] + imp["impacted_dishes"]
         old_p = float(h.get("old_price", 0.0) or 0.0)
         new_p = float(h.get("new_price", 0.0) or 0.0)
-        dollar_jump = max(0.0, new_p - old_p)
+        is_creep_row = (crp > pct and crp >= 5.0)
+        if is_creep_row:
+            anc_p = float(h.get("anchor_30d_price", 0.0) or 0.0)
+            if anc_p <= 0.0 and new_p > 0.0 and (1.0 + crp / 100.0) > 0.0:
+                anc_p = round(new_p / (1.0 + crp / 100.0), 2)
+            disp_base_p = anc_p if anc_p > 0.0 else old_p
+        else:
+            disp_base_p = old_p
+        dollar_jump = max(0.0, new_p - disp_base_p)
         candidates[sk] = {
             "SKU": sk,
             "Ingredient": ing.get("name", h.get("name", "")),
             "Purveyor": ing.get("vendor", h.get("vendor", "")),
             "GPO Status": ing.get("gpo_status", infer_default_gpo_contract_status(ing)),
-            "Old ($)": round(old_p, 2),
+            "Old ($)": round(disp_base_p, 2),
             "New ($)": round(new_p, 2),
-            "Jump (%)": f"+{eff_pct:.1f}%" + (" (30d Creep)" if crp > pct and crp >= 5.0 else ""),
+            "Jump (%)": f"+{eff_pct:.1f}%" + (" (30d Creep)" if is_creep_row else ""),
             "Impacted Specs": len(rec_hits),
             "_rank_score": dollar_jump * (1 + len(rec_hits)),
         }
@@ -19246,6 +19732,7 @@ def extract_vision_invoice_dataframe(
         "- For broadline distributor invoices (US Foods, Sysco, GoFresh), read shipped quantity (`SHP`) into `qty`, exact `PACK SIZE` (e.g., '5 LB', '24/5 OZ', '2/10 LB', '6/#10 CN') into `pack_size`, `UNIT PRICE` into `unit_price`, `EXTENDED PRICE` into `line_total`, and verbatim `DESCRIPTION` into `item_description`.\n"
         "- For catch-weight meat tickets (e.g., '42.5# PSMO @ 14.95'), set qty=42.5, pack_size='1/LB', unit_price=14.95, line_total=635.38.\n"
         "- Butcher shorthand (handwritten meat tickets only): '8 oz rnd', '8z rnd', '8 rnd', '8 oz rounds', or 'patties' mean Beef Burger Patties 8 oz (80/20); 'cho' = Choice; 'lipon' = Lip-On Ribeye.\n"
+        "- Delivery / Freight fee abbreviations: If a handwritten line says 'Del', 'Del.', 'Deliv', or 'Frt' (e.g. a $5.00 delivery charge), set item_description='Delivery Fee', pack_size='1 each', qty=1.0.\n"
         "- All numeric fields (`qty`, `unit_price`, `line_total`) MUST be plain numbers (no $ signs or units).\n"
         "- EXISTING PANTRY MATCH: If the invoice has NO printed SKU (e.g., handwritten meat ticket) and clearly matches one of the hotel's existing Pantry SKUs below, put that exact SKU in `matched_sku`. If the invoice ALREADY has a printed `PRODUCT NUMBER` / SKU, ALWAYS keep that exact printed code in `sku` and never overwrite it with a synthetic placeholder like 'USF-101'.\n"
         f"Existing {vendor or 'Hotel'} Pantry SKUs:\n{sku_ctx}"
@@ -19620,14 +20107,27 @@ def _extract_digital_pdf_header_metadata(raw_lines: List[str]) -> Dict[str, str]
     if m_po:
         meta["po_number"] = m_po.group(1).strip().upper()
 
-    # GoFresh top-right box: "Invoice Date" followed on next line by "02746249 Dec. 3, 2026"
+    # GoFresh top-right box: "Invoice Date" (even if merged with left address text!) followed by "02746249 Dec. 3, 2026"
     m_gf_inv = re.search(
-        r"(?im)^\s*Invoice\s+Date\s*$\s*^\s*([A-Z0-9\-]{5,16})\s+([A-Za-z]{3,9}\.?\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{2,4})",
+        r"(?im)(?:^|\s)Invoice\s*(?:No\.?|#)?\s+Date\s*[^\n]*\n[^\n]*?\b(\d{6,12}|[A-Z0-9\-]{6,14})\s+([A-Za-z]{3,9}\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}/\d{1,2}/\d{2,4})",
         full_txt,
     )
     if m_gf_inv:
-        meta["invoice_number"] = m_gf_inv.group(1).strip().upper()
-        meta["invoice_date"] = _normalize_invoice_date_string(m_gf_inv.group(2))
+        _cand_iv = m_gf_inv.group(1).strip().upper()
+        if _cand_iv not in ("ORDER", "INVOICE", "GOFRESH", "PRODUCE") and any(ch.isdigit() for ch in _cand_iv):
+            meta["invoice_number"] = _cand_iv
+            meta["invoice_date"] = _normalize_invoice_date_string(m_gf_inv.group(2))
+    if not meta["invoice_number"]:
+        # Fallback for GoFresh 7-10 digit numeric Invoice # sitting directly beside printed month date in top header block
+        _top_hdr = "\n".join((raw_lines or [])[:18])
+        m_gf_num_dt = re.search(
+            r"(?i)\b(0\d{6,10}|\d{7,10})\s+((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+20\d{2}|\d{1,2}/\d{1,2}/20\d{2})\b",
+            _top_hdr,
+        )
+        if m_gf_num_dt:
+            meta["invoice_number"] = m_gf_num_dt.group(1).strip().upper()
+            if not meta["invoice_date"]:
+                meta["invoice_date"] = _normalize_invoice_date_string(m_gf_num_dt.group(2))
 
     # GoFresh order strip: "Order no. Order date Cust. no. PO no." followed on next line by "ZG5MWZ Dec. 3, 2026 ... PO664-4194"
     m_gf_ord = re.search(
@@ -19683,13 +20183,64 @@ def parse_sysco_hfp_invoice_rows(raw_rows: List[List[str]]) -> Any:
         "per lb": 9, "case $": 10, "each $": 11,
     }
     cur_po, cur_order, cur_date = "", "", ""
+    cur_header_total: float = 0.0
     out_rows: List[Dict[str, Any]] = []
+    cur_block_rows: List[Dict[str, Any]] = []
+
+    def _finalize_sysco_block(blk_rows: List[Dict[str, Any]], hdr_total: float) -> None:
+        if not blk_rows:
+            return
+        per_lb_rows = [
+            r for r in blk_rows
+            if r.get("Pricing Mode") == "Per LB" and float(r.get("Qty", 0.0) or 0.0) > 0.0 and float(r.get("Invoice Price", 0.0) or 0.0) > 0.0
+        ]
+        if per_lb_rows:
+            fixed_sum = sum(
+                float(r.get("Qty", 0.0) or 0.0) * float(r.get("Invoice Price", 0.0) or 0.0)
+                for r in blk_rows
+                if r not in per_lb_rows
+            )
+            rem_dollars = round(hdr_total - fixed_sum, 2) if (hdr_total > fixed_sum + 0.01) else 0.0
+            if len(per_lb_rows) == 1 and rem_dollars > 0.0:
+                pr0 = per_lb_rows[0]
+                u_p = float(pr0["Invoice Price"])
+                pr0["Catch Weight Ext ($)"] = rem_dollars
+                pr0["Est. Catch Wt (lb)"] = round(rem_dollars / u_p, 2) if u_p > 0 else 0.0
+            else:
+                # Multiple Per-LB proteins on one order: estimate nominal lbs via Pack/Size (`6/6#UP` = 36 lb/cs)
+                # and reconcile proportionally to H-row Cell L1 total when available!
+                nom_info: List[Tuple[Dict[str, Any], float, float]] = []
+                for pr in per_lb_rows:
+                    _, pq_w, pu_w, _ = parse_usf_pack_size(str(pr.get("Pack/Size", "")))
+                    case_lbs = (pq_w * UNIT_TO_OZ.get(pu_w, 1.0)) / 16.0 if pu_w in ("lb", "oz", "kg", "g") else max(1.0, pq_w)
+                    nom_lbs = max(1.0, float(pr["Qty"]) * max(1.0, case_lbs))
+                    nom_dol = nom_lbs * float(pr["Invoice Price"])
+                    nom_info.append((pr, nom_lbs, nom_dol))
+                tot_nom_dol = sum(x[2] for x in nom_info)
+                if rem_dollars > 0.0 and tot_nom_dol > 0.0:
+                    alloc_so_far = 0.0
+                    for idx_p, (pr, _, nom_dol) in enumerate(nom_info):
+                        if idx_p == len(nom_info) - 1:
+                            ext_p = round(max(0.01, rem_dollars - alloc_so_far), 2)
+                        else:
+                            ext_p = round(rem_dollars * (nom_dol / tot_nom_dol), 2)
+                            alloc_so_far += ext_p
+                        pr["Catch Weight Ext ($)"] = ext_p
+                        pr["Est. Catch Wt (lb)"] = round(ext_p / float(pr["Invoice Price"]), 2)
+                else:
+                    for pr, nom_lbs, nom_dol in nom_info:
+                        pr["Catch Weight Ext ($)"] = round(nom_dol, 2)
+                        pr["Est. Catch Wt (lb)"] = round(nom_lbs, 2)
+        out_rows.extend(blk_rows)
 
     for rw in clean_grid:
         tag = rw[0].upper()
         if tag == "H":
+            _finalize_sysco_block(cur_block_rows, cur_header_total)
+            cur_block_rows = []
             cur_po, cur_order, cur_date = "", "", ""
-            # Scan H header cells defensively for PO #, Date, and Order #
+            cur_header_total = 0.0
+            # Scan H header cells defensively for PO #, Date, Order #, and Order Total (Col L / Col K)
             for ci, val in enumerate(rw[1:], 1):
                 if not val:
                     continue
@@ -19702,6 +20253,16 @@ def parse_sysco_hfp_invoice_rows(raw_rows: List[List[str]]) -> Any:
                 if dt_norm and not cur_date:
                     cur_date = dt_norm
                     continue
+            # Extract H-row Order Total (Cell L1 / K1: decimal dollar amount right before integer case count & status)
+            for ci in range(len(rw) - 1, 5, -1):
+                v_tot = rw[ci].strip()
+                if not v_tot or v_tot.upper() in ("DELIVERED", "SHIPPED", "OPEN", "INVOICED", "CONFIRMED"):
+                    continue
+                if re.fullmatch(r"\$?\d{1,6}(?:,\d{3})*\.\d{1,2}", v_tot):
+                    _ft = _parse_money_cell_float(v_tot)
+                    if _ft is not None and _ft > 0:
+                        cur_header_total = round(float(_ft), 2)
+                        break
             # Col F (index 5) in Sysco Shop H-row holds Order/Invoice ID (often shown as ######## in Excel)
             if len(rw) > 5:
                 c5 = rw[5].strip()
@@ -19746,12 +20307,13 @@ def parse_sysco_hfp_invoice_rows(raw_rows: List[List[str]]) -> Any:
 
             emitted = False
             if c_qty != 0.0 and c_prc is not None:
-                out_rows.append({
+                cur_block_rows.append({
                     "Invoice #": "",
                     "Order #": cur_order,
                     "PO #": cur_po,
                     "Invoice Date": cur_date,
                     "Purveyor": "Sysco",
+                    "_native_purveyor": "Sysco",
                     "SKU": raw_supc,
                     "Item Description": desc,
                     "Brand": brand_s,
@@ -19759,15 +20321,18 @@ def parse_sysco_hfp_invoice_rows(raw_rows: List[List[str]]) -> Any:
                     "Qty": round(float(c_qty), 2),
                     "Pricing Mode": "Per LB" if per_lb_flag else "Per Case",
                     "Invoice Price": round(float(c_prc), 2),
+                    "Catch Weight Ext ($)": 0.0,
+                    "Est. Catch Wt (lb)": 0.0,
                 })
                 emitted = True
             if s_qty != 0.0 and (e_prc is not None or c_prc is not None):
-                out_rows.append({
+                cur_block_rows.append({
                     "Invoice #": "",
                     "Order #": cur_order,
                     "PO #": cur_po,
                     "Invoice Date": cur_date,
                     "Purveyor": "Sysco",
+                    "_native_purveyor": "Sysco",
                     "SKU": raw_supc,
                     "Item Description": desc,
                     "Brand": brand_s,
@@ -19775,17 +20340,20 @@ def parse_sysco_hfp_invoice_rows(raw_rows: List[List[str]]) -> Any:
                     "Qty": round(float(s_qty), 2),
                     "Pricing Mode": "Per Each",
                     "Invoice Price": round(float(e_prc if e_prc is not None else c_prc), 2),
+                    "Catch Weight Ext ($)": 0.0,
+                    "Est. Catch Wt (lb)": 0.0,
                 })
                 emitted = True
             if not emitted:
                 # Both Case Qty & Split Qty are 0 -> preserve as Short/OOS line so PlateSigma alerts the chef!
                 fallback_prc = c_prc if c_prc is not None else (e_prc if e_prc is not None else 0.0)
-                out_rows.append({
+                cur_block_rows.append({
                     "Invoice #": "",
                     "Order #": cur_order,
                     "PO #": cur_po,
                     "Invoice Date": cur_date,
                     "Purveyor": "Sysco",
+                    "_native_purveyor": "Sysco",
                     "SKU": raw_supc,
                     "Item Description": desc,
                     "Brand": brand_s,
@@ -19793,8 +20361,11 @@ def parse_sysco_hfp_invoice_rows(raw_rows: List[List[str]]) -> Any:
                     "Qty": 0.0,
                     "Pricing Mode": "Per LB" if per_lb_flag else "Per Case",
                     "Invoice Price": round(float(fallback_prc), 2),
+                    "Catch Weight Ext ($)": 0.0,
+                    "Est. Catch Wt (lb)": 0.0,
                 })
 
+    _finalize_sysco_block(cur_block_rows, cur_header_total)
     return pd.DataFrame(out_rows)
 
 
@@ -19871,6 +20442,7 @@ def _parse_gofresh_or_tabular_text_lines(raw_lines: List[str], meta: Dict[str, s
             "PO #": meta.get("po_number", ""),
             "Invoice Date": meta.get("invoice_date", ""),
             "Purveyor": meta.get("purveyor", "") or "GoFresh",
+            "_native_purveyor": meta.get("purveyor", "") or "GoFresh",
             "SKU": item_code,
             "Item Description": item_name,
             "Order Qty": ord_q,
